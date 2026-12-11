@@ -333,6 +333,10 @@ class Features:
         if not self.core._allow_user_action(user_id):
             return
         payload = json.loads(saved['payload'])
+        clip_range = payload.get('clip_range')
+        if clip_range and not (config.ALLOW_CLIPS and self.core._external_network_allowed()):
+            await update.effective_message.reply_text('Скачивание отрывков отключено. Повтор этой загрузки недоступен.')
+            return
         msg = await update.effective_message.reply_text('⏳ Восстанавливаю параметры загрузки…')
         try:
             async with ctx.bot_data['_metadata_sem']:
@@ -342,8 +346,8 @@ class Features:
             set_options(ctx, msg, values)
             if payload.get('playlist_items'):
                 ctx.user_data.setdefault('_playlist_items', {})[(msg.chat_id, msg.message_id)] = payload['playlist_items']
-            if payload.get('clip_range'):
-                ctx.user_data.setdefault(self.core.KEY_CLIP_RANGES, {})[(msg.chat_id, msg.message_id)] = payload['clip_range']
+            if clip_range:
+                ctx.user_data.setdefault(self.core.KEY_CLIP_RANGES, {})[(msg.chat_id, msg.message_id)] = clip_range
             query = self.core._MessageQuery(msg, update.effective_user)
             await self.start(update, ctx, query, payload['data'])
         except (RuntimeError, TimeoutError, ValueError):

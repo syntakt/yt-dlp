@@ -223,8 +223,13 @@ def init_db() -> None:
             )
         """)
         conn.execute("CREATE INDEX IF NOT EXISTS idx_deliveries_download ON deliveries(download_id)")
-        if 'ranges' not in {row[1] for row in conn.execute('PRAGMA table_info(deliveries)')}:
+        delivery_cols = {row[1] for row in conn.execute('PRAGMA table_info(deliveries)')}
+        if 'ranges' not in delivery_cols:
             conn.execute("ALTER TABLE deliveries ADD COLUMN ranges TEXT NOT NULL DEFAULT '[]'")
+        if 'delete_on_revoke' not in delivery_cols:
+            # NULL is an active delivery. An explicit boolean records whether
+            # to finish deleting or preserve the payload after revocation.
+            conn.execute("ALTER TABLE deliveries ADD COLUMN delete_on_revoke INTEGER")
         from feature_store import init as init_features
         init_features(conn)
         if not conn.execute("SELECT 1 FROM stats WHERE key='public_urls_v2'").fetchone():
@@ -438,7 +443,8 @@ def save_delivery(token_key, path, expires_at, download_id, *, attempts=0, bytes
             (token_key, path, expires_at, download_id, attempts, bytes_sent, completed, ranges)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(token_key) DO UPDATE SET attempts=excluded.attempts,
-                bytes_sent=excluded.bytes_sent, completed=excluded.completed, ranges=excluded.ranges""",
+                bytes_sent=excluded.bytes_sent, completed=excluded.completed, ranges=excluded.ranges
+                WHERE deliveries.delete_on_revoke IS NULL""",
                      (token_key, str(path), expires_at, download_id, attempts, bytes_sent, int(completed), json.dumps(ranges)))
 
 
@@ -447,9 +453,17 @@ def set_delivery_context(token_key, context):
         conn.execute('UPDATE deliveries SET context=? WHERE token_key=?', (context, token_key))
 
 
-def list_deliveries():
+def list_deliveries(*, include_revoked=False):
     with get_connection() as conn:
-        return {row['token_key']: dict(row) for row in conn.execute('SELECT * FROM deliveries')}
+        rows = conn.execute('SELECT * FROM deliveries WHERE delete_on_revoke IS NULL OR ?', (include_revoked,))
+        return {row['token_key']: dict(row) for row in rows}
+
+
+def deliveries_to_clean(now):
+    with get_connection() as conn:
+        return conn.execute('''SELECT token_key, path, delete_on_revoke FROM deliveries
+                               WHERE expires_at<=? OR delete_on_revoke=1''',
+                            (now,)).fetchall()
 
 
 def get_delivery(download_id, user_id):
@@ -464,6 +478,19 @@ def get_delivery(download_id, user_id):
 def delete_delivery(token_key):
     with get_connection() as conn:
         conn.execute('DELETE FROM deliveries WHERE token_key=?', (token_key,))
+
+
+def revoke_delivery(token_key, *, delete_file, error=None):
+    """Detach the job and persist the revocation before touching the payload."""
+    with get_connection() as conn:
+        if error:
+            conn.execute("""UPDATE download_history SET status='error', error=?, finished_at=?
+                            WHERE id=(SELECT download_id FROM deliveries
+                                      WHERE token_key=? AND completed=0 AND delete_on_revoke IS NULL)
+                              AND status NOT IN ('done','error','cancelled','partial')""",
+                         (error, datetime.now(timezone.utc).isoformat(), token_key))
+        conn.execute("""UPDATE deliveries SET download_id=NULL, context='{}', delete_on_revoke=?
+                        WHERE token_key=? AND delete_on_revoke IS NULL""", (int(delete_file), token_key))
 
 
 def all_delivered(download_id):

@@ -72,6 +72,14 @@ jobs:
         docker build --pull -f bot/Dockerfile.nginx -t ytdlp-nginx:test .
         docker build --pull -f bot/Dockerfile.telegram-api -t yt-dlp-telegram-api .
         docker run --rm --network none --entrypoint telegram-bot-api yt-dlp-telegram-api --version
+    - name: Test Cloudflare opt-out with Docker Compose
+      working-directory: bot
+      env:
+        YTDLP_DEPLOY_TEST_IMAGE: ytdlp-nginx:test
+      run: |
+        pytest -q \
+          tests/test_review_deploy.py::test_disabled_tunnel_can_be_stopped_without_bot_credentials \
+          tests/test_review_deploy.py::test_restart_drops_old_tunnel_mount_after_tunnel_was_removed
     - name: Check optional cloudflared image
       if: inputs.check_cloudflared
       run: |

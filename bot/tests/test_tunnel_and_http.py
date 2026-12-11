@@ -73,7 +73,8 @@ def test_deploy_removes_only_previously_running_project_tunnel(tmp_path, old, ru
     shutil.copy(BOT_DIR / 'deploy.sh', tmp_path)
     stub = tmp_path / 'docker'
     stub.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$CALLS"\n'
-                    'case "$*" in *"ps --all --quiet cloudflared") echo "$OLD";; *"ps --quiet ytdlp-bot") echo "$BOT";; esac\n')
+                    'case "$*" in *"ps --all --quiet cloudflared") echo "$OLD";; '
+                    '*"ps --all --quiet ytdlp-bot") echo "$BOT";; inspect*) echo mounted;; esac\n')
     stub.chmod(0o755)
     calls = tmp_path / 'calls'
     env = {'PATH': f'{tmp_path}:{os.defpath}', 'CALLS': str(calls), 'OLD': 'old-id' if old else '',
@@ -84,10 +85,14 @@ def test_deploy_removes_only_previously_running_project_tunnel(tmp_path, old, ru
     expected = [prefix + ' ps --all --quiet cloudflared']
     if old:
         expected += [prefix + ' rm --stop --force cloudflared']
-    if old and action == 'restart':
-        expected += ['compose ps --quiet ytdlp-bot']
+    if action == 'restart':
+        expected += ['compose ps --all --quiet ytdlp-bot']
         if running:
-            expected += ['compose up -d --no-deps ytdlp-bot']
+            expected += ['inspect --format {{range .Mounts}}{{if eq .Destination "/cf-url"}}mounted{{end}}{{end}}'
+                         '{{range .Config.Env}}{{$v := split . "="}}{{if and (eq (len $v) 2) '
+                         '(eq (index $v 0) "ENABLE_CLOUDFLARED")}}'
+                         '{{if eq (lower (index $v 1)) "1" "true" "yes" "on"}}enabled{{end}}{{end}}{{end}} running-id',
+                         'compose up -d --no-deps --force-recreate ytdlp-bot']
     assert calls.read_text().splitlines() == [*expected, 'compose up -d' if action == 'up' else 'compose restart']
 
 

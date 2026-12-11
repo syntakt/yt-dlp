@@ -58,7 +58,9 @@ read_env_value() {
         *) return 1 ;;
     esac
     [ -f .env ] || return 0
-    docker compose config --environment | while IFS= read -r line; do
+    # Compose still expands .env itself. Service interpolation would require
+    # unrelated credentials even when the only action is stopping a tunnel.
+    docker compose config --environment --no-interpolate | while IFS= read -r line; do
         case "$line" in
             "$key="*) printf '%s' "${line#*=}" ;;
         esac
@@ -116,22 +118,40 @@ if is_true "$ENABLE_CLOUDFLARED"; then
     export CLOUDFLARED_RESTART_POLICY=unless-stopped
     COMPOSE=("${CLOUDFLARE_COMPOSE[@]}")
 else
+    # ps/rm operate on existing containers. Some Compose versions interpolate
+    # the model to resolve the project name unless -p was supplied. The two
+    # required service settings have no role here and never reach a container.
+    compose_state() {
+        BOT_TOKEN=unused ADMIN_IDS=0 "$@"
+    }
     case "${1:-all}" in
         all|up|restart|down)
             # An inactive profile leaves a previously started tunnel running.
-            previous=$("${CLOUDFLARE_COMPOSE[@]}" ps --all --quiet cloudflared)
+            previous=$(compose_state "${CLOUDFLARE_COMPOSE[@]}" ps --all --quiet cloudflared)
             if [ -n "$previous" ]; then
-                "${CLOUDFLARE_COMPOSE[@]}" rm --stop --force cloudflared
-                # restart keeps old mounts and environment. Apply the opt-out to a running bot.
-                if [ "${1:-}" = restart ]; then
-                    running_bot=$("${COMPOSE[@]}" ps --quiet ytdlp-bot)
-                    if [ -n "$running_bot" ]; then
-                        "${COMPOSE[@]}" up -d --no-deps ytdlp-bot
-                    fi
-                fi
+                compose_state "${CLOUDFLARE_COMPOSE[@]}" rm --stop --force cloudflared
             fi
             ;;
     esac
+    if [ "${1:-}" = restart ]; then
+        # Restart also starts stopped containers when they are part of the
+        # requested services. A separate service restart must leave them stopped.
+        states=()
+        if [ -z "${2:-}" ] || [ "$2" = ytdlp-bot ]; then states+=(--all); fi
+        bot_id=$(compose_state "${COMPOSE[@]}" ps "${states[@]}" --quiet ytdlp-bot)
+        # shellcheck disable=SC2016 # $v is a variable in Docker's Go template.
+        if [ -n "$bot_id" ]; then
+            # Print only markers. Named tunnels can leave the switch enabled without a shared mount.
+            tunnel_format='{{range .Mounts}}{{if eq .Destination "/cf-url"}}mounted{{end}}{{end}}'
+            tunnel_format+='{{range .Config.Env}}{{$v := split . "="}}{{if and (eq (len $v) 2) (eq (index $v 0) "ENABLE_CLOUDFLARED")}}'
+            tunnel_format+='{{if eq (lower (index $v 1)) "1" "true" "yes" "on"}}enabled{{end}}{{end}}{{end}}'
+            tunnel_settings=$(docker inspect --format "$tunnel_format" "$bot_id")
+            if [ -n "$tunnel_settings" ]; then
+                "${COMPOSE[@]}" up -d --no-deps --force-recreate ytdlp-bot
+                if [ "${2:-}" = ytdlp-bot ]; then exit 0; fi
+            fi
+        fi
+    fi
     if [ "${2:-}" = cloudflared ] && { [ "${1:-}" = build ] || [ "${1:-}" = restart ]; }; then
         echo "cloudflared отключён"
         exit 0

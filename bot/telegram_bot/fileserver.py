@@ -284,36 +284,33 @@ def unregister(full_token: str, *, delete_file: bool = False) -> None:
     delete_file=True: удаляет файл и его директорию.
     """
     uuid_key = _verify_token(full_token)
-    if uuid_key is None:
-        return
-    entry = _registry.pop(uuid_key, None)
-    if entry is None:
-        return
+    if uuid_key is not None:
+        _retire(uuid_key, delete_file=delete_file)
+
+
+def _retire(uuid_key, *, delete_file, error=None):
     import database as db
-    db.delete_delivery(uuid_key)
-    if delete_file:
-        _delete_entry_file(entry)
-        logger.debug("Токен %s… отозван + файл удалён", uuid_key[:8])
-    else:
-        logger.debug("Токен %s… отозван (файл сохранён)", uuid_key[:8])
+
+    entry = _registry.get(uuid_key)
+    if not entry:
+        return
+    db.revoke_delivery(uuid_key, delete_file=delete_file, error=error)
+    del _registry[uuid_key]
+    if delete_file and _delete_entry_file(entry):
+        if not (_fileserver_root() / uuid_key).exists():
+            db.delete_delivery(uuid_key)
 
 
 # ── Внутренние утилиты ───────────────────────────────────────────────────────────
 
 def _remove(uuid_key: str, reason: str = "") -> None:
-    if _registry.get(uuid_key) and _registry[uuid_key].busy:
-        return
-    entry = _registry.pop(uuid_key, None)
-    if entry:
-        import database as db
-        db.delete_delivery(uuid_key)
-        _delete_entry_file(entry)
-        if not entry.completed:
-            _update_download_status(entry, "error", reason or "file link expired")
+    entry = _registry.get(uuid_key)
+    if entry and not entry.busy:
+        _retire(uuid_key, delete_file=True, error=reason or 'file link expired')
         logger.info("Файл '%s' удалён (%s)", entry.filename, reason)
 
 
-def _delete_entry_file(entry: FileEntry) -> None:
+def _delete_entry_file(entry: FileEntry) -> bool:
     try:
         real_path = _validate_served_path(entry.path)
     except FileNotFoundError:
@@ -321,12 +318,17 @@ def _delete_entry_file(entry: FileEntry) -> None:
         # Это штатная ситуация, а не «путь вне корня»: раньше сюда попадал
         # пугающий ERROR, а пустой каталог <uuid_key>/ оставался на диске навсегда.
         _rmdir_if_inside_root(entry.path.parent)
-        return
+        return False
     except (ValueError, OSError):
         logger.error("Refusing to delete file outside fileserver root: %s", entry.path)
-        return
-    real_path.unlink(missing_ok=True)
+        return False
+    try:
+        real_path.unlink()
+    except OSError as exc:
+        logger.warning("Отложено удаление опубликованного файла: %s", exc.strerror)
+        return False
     _rmdir_safe(real_path.parent)
+    return True
 
 
 def _rmdir_if_inside_root(directory: Path) -> None:
@@ -622,6 +624,9 @@ async def _handle_download(request: web.Request) -> web.StreamResponse:
                 await response.write(chunk)
                 sent += len(chunk)
         await response.write_eof()
+        if _registry.get(key) is not entry:
+            # Revocation can finish while a write is awaiting the transport.
+            return response
         merged = []
         for lower, upper in sorted([*entry.ranges, [start, start + length]]):
             if merged and lower <= merged[-1][1]:
@@ -654,6 +659,8 @@ async def _handle_health(request: web.Request) -> web.Response:
 
 async def _cleanup_loop() -> None:
     """Каждые 5 минут: удаляет файлы с истёкшим TTL и очищает rate-counters."""
+    import database as db
+
     while True:
         await asyncio.sleep(300)
         now = time.time()
@@ -662,6 +669,10 @@ async def _cleanup_loop() -> None:
         expired = [k for k, e in list(_registry.items()) if now >= e.expires_at]
         for key in expired:
             _remove(key, "TTL истёк (cleanup)")
+        for record in db.deliveries_to_clean(now):
+            key = record['token_key']
+            if key not in _registry:
+                _clean_delivery(key, record)
 
         # Чистим rate-counters от старых записей
         cutoff = time.monotonic() - 60
@@ -680,30 +691,44 @@ _runner: Optional[web.AppRunner] = None
 _cleanup_task: Optional[asyncio.Task] = None
 
 
+def _clean_delivery(key, record):
+    """Forget the revocation only after removing the recorded payload from disk."""
+    import database as db
+
+    if record['delete_on_revoke'] is None:
+        db.revoke_delivery(key, delete_file=True, error='file link expired')
+    if not _HEX32_RE.fullmatch(key):
+        return
+    directory = _fileserver_root() / key
+    if directory.is_symlink() or not directory.is_dir():
+        return
+    removed_payload = False
+    try:
+        for child in directory.iterdir():
+            if child.is_symlink() or child.is_file():
+                child.unlink()
+                if str(child) == record['path']:
+                    removed_payload = True
+    except OSError as exc:
+        logger.warning("Очистка отозванной ссылки отложена: %s", exc.strerror)
+        return
+    _rmdir_safe(directory)
+    if removed_payload and not directory.exists():
+        db.delete_delivery(key)
+
+
 def _restore_registry() -> None:
-    """Восстанавливает реестр из файловой системы после перезапуска бота.
-
-    Сканирует DOWNLOAD_DIR/fileserver/<uuid_key>/<filename> и добавляет
-    в _registry все файлы, у которых TTL ещё не истёк.
-    TTL считается от mtime файла: expires_at = mtime + FILE_TTL_SECONDS.
-
-    Это решает «ссылка не работает после перезапуска»: файлы на диске живут,
-    но in-memory _registry был пуст → бот возвращал 410 Gone.
-    """
-    from config import DOWNLOAD_DIR, FILE_TTL_SECONDS
+    """Restore the recorded payload and limits, or import a single legacy file."""
+    from config import FILE_TTL_SECONDS
 
     import database as db
-    records = db.list_deliveries()
-    fs_root = DOWNLOAD_DIR / "fileserver"
-    if not fs_root.exists():
-        for key in records:
-            db.delete_delivery(key)
-        return
+    records = db.list_deliveries(include_revoked=True)
+    fs_root = _fileserver_root()
 
     now = time.time()
     restored = expired_removed = 0
 
-    for serve_dir in fs_root.iterdir():
+    for serve_dir in fs_root.iterdir() if fs_root.exists() else ():
         if serve_dir.is_symlink():
             logger.warning("Удаляю симлинк из fileserver root: %s", serve_dir)
             serve_dir.unlink(missing_ok=True)
@@ -721,38 +746,39 @@ def _restore_registry() -> None:
                 logger.warning("Удаляю симлинк из fileserver-каталога: %s", child)
                 child.unlink(missing_ok=True)
         files = [f for f in children if not f.is_symlink() and f.is_file()]
-        if not files:
-            try:
-                serve_dir.rmdir()
-            except OSError:
-                pass
-            continue
+        record = records.pop(uuid_key, None)
+        if record:
+            f = next((child for child in files if str(child) == record['path']), None)
+            expires_at = record['expires_at']
+            remove = record['delete_on_revoke']
+            if remove is not None or expires_at <= now or f is None:
+                _registry.pop(uuid_key, None)
+                if remove or expires_at <= now:
+                    _clean_delivery(uuid_key, record)
+                    expired_removed += 1
+                continue
+        else:
+            if len(files) != 1:
+                _rmdir_safe(serve_dir)
+                continue
+            f = files[0]
+            expires_at = f.stat().st_mtime + FILE_TTL_SECONDS
+            if expires_at <= now:
+                f.unlink(missing_ok=True)
+                _rmdir_safe(serve_dir)
+                expired_removed += 1
+                continue
+            record = {}
 
         try:
-            f = _validate_served_path(files[0])
+            f = _validate_served_path(f)
         except (ValueError, OSError):
-            logger.warning("Пропускаю небезопасный файл при восстановлении: %s", files[0])
+            logger.warning("Пропускаю небезопасный файл при восстановлении: %s", f)
             continue
-        # В норме в serve_dir ровно один файл. Если их несколько (сбой/повреждение),
-        # лишние не попадут в реестр и не будут удалены по /dl → чистим их сейчас,
-        # чтобы не текла квота диска.
-        for extra in files[1:]:
-            extra.unlink(missing_ok=True)
-        # TTL отсчитываем от момента записи файла на диск (mtime)
-        record = records.get(uuid_key, {})
-        if record and record['path'] != str(f):
-            record = {}
-        expires_at = record.get('expires_at', f.stat().st_mtime + FILE_TTL_SECONDS)
-
-        if expires_at < now:
-            # Срок истёк — убираем с диска
-            for ff in files:
-                ff.unlink(missing_ok=True)
-            try:
-                serve_dir.rmdir()
-            except OSError:
-                pass
-            expired_removed += 1
+        for extra in files:
+            if extra != f:
+                extra.unlink(missing_ok=True)
+        if uuid_key in _registry and _registry[uuid_key].busy:
             continue
 
         _registry[uuid_key] = FileEntry(
@@ -768,8 +794,11 @@ def _restore_registry() -> None:
         _persist(uuid_key, _registry[uuid_key])
         restored += 1
 
-    for key in records.keys() - _registry.keys():
-        db.delete_delivery(key)
+    # A temporarily unavailable volume must not turn recorded files into legacy imports.
+    for key, record in records.items():
+        _registry.pop(key, None)
+        if record['expires_at'] <= now:
+            _clean_delivery(key, record)
 
     if restored or expired_removed:
         logger.info(

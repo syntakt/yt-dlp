@@ -37,9 +37,5 @@ case "${1:-}" in
     *) echo 'Использование: /renew-certificate.sh [--dry-run]' >&2; exit 1 ;;
 esac
 run_certbot
-cp -f "/etc/letsencrypt/live/$DOMAIN/fullchain.pem" /etc/nginx/ssl/fullchain.pem
-cp -f "/etc/letsencrypt/live/$DOMAIN/privkey.pem" /etc/nginx/ssl/privkey.pem
-chmod 600 /etc/nginx/ssl/privkey.pem
-nginx -t
-nginx -s reload
+python3 "$(dirname "$0")/install-certificate.py" "/etc/letsencrypt/live/$DOMAIN" /etc/nginx/ssl --reload
 echo 'Сертификат установлен из Certbot; Nginx перечитал конфигурацию.'

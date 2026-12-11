@@ -15,6 +15,7 @@ ENV PATH="/opt/certbot/bin:$PATH"
 COPY bot/nginx/nginx.conf.template /etc/nginx/templates/nginx.conf.template
 COPY bot/nginx/entrypoint.sh /entrypoint.sh
 COPY bot/nginx/renew-certificate.sh /renew-certificate.sh
+COPY bot/nginx/install-certificate.py /install-certificate.py
 RUN chmod +x /entrypoint.sh /renew-certificate.sh
 
 ENTRYPOINT ["/entrypoint.sh"]

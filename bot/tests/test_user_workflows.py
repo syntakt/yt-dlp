@@ -332,9 +332,10 @@ def test_history_pruning_keeps_queued_jobs_and_ready_files(tmp_path):
     assert active in rows and ready in rows and old not in rows
 
 
-def test_manual_certificate_renewal_dry_run_and_install(tmp_path):
+def test_manual_certificate_renewal_dry_run_and_install(tmp_path, make_tls_pair):
     root = Path(__file__).resolve().parents[1]
     script = (root / 'nginx' / 'renew-certificate.sh').read_text()
+    shutil.copy(root / 'nginx/install-certificate.py', tmp_path)
     script = script.replace('/etc/letsencrypt', str(tmp_path / 'le')).replace('/etc/nginx/ssl', str(tmp_path / 'ssl'))
     executable = tmp_path / 'renew.sh'
     executable.write_text(script)
@@ -346,15 +347,15 @@ def test_manual_certificate_renewal_dry_run_and_install(tmp_path):
         path.write_text('#!/bin/sh\nprintf "%s %s\\n" "' + name + '" "$*" >> "$TEST_CALLS"\n')
         path.chmod(0o755)
     lineage = tmp_path / 'le' / 'live' / 'example.com'
-    lineage.mkdir(parents=True)
-    (lineage / 'fullchain.pem').write_text('synthetic-certificate')
-    (lineage / 'privkey.pem').write_text('synthetic-key')
+    issued = make_tls_pair(lineage, 'example.com')
     (tmp_path / 'ssl').mkdir()
-    env = {'PATH': f'{binaries}:/usr/bin:/bin', 'SSLIP_DOMAIN': 'example.com', 'TEST_CALLS': str(calls)}
+    env = {'PATH': f'{binaries}:{Path(sys.executable).parent}:/usr/bin:/bin',
+           'SSLIP_DOMAIN': 'example.com', 'TEST_CALLS': str(calls)}
     subprocess.run(['sh', str(executable), '--dry-run'], env=env, check=True, capture_output=True)
     assert not (tmp_path / 'ssl' / 'privkey.pem').exists()
     assert '--dry-run' in calls.read_text() and 'nginx' not in calls.read_text()
     subprocess.run(['sh', str(executable)], env=env, check=True, capture_output=True)
+    assert (tmp_path / 'ssl' / 'fullchain.pem').read_bytes() == issued
     assert (tmp_path / 'ssl' / 'privkey.pem').stat().st_mode & 0o777 == 0o600
     assert 'nginx -t' in calls.read_text() and 'nginx -s reload' in calls.read_text()
 

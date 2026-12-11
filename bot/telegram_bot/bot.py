@@ -1426,7 +1426,6 @@ async def _show_torrent_confirm(msg: Message, meta: TorrentMeta, ctx: ContextTyp
 
 async def _handle_torrent_callback(query, ctx: ContextTypes.DEFAULT_TYPE, token: str) -> None:
     """Запускает загрузку торрента по подтверждению пользователя."""
-    user = query.from_user
     if not config.ALLOW_TORRENTS:
         await query.answer("⚠️ Торренты отключены администратором.", show_alert=True)
         return
@@ -1436,38 +1435,32 @@ async def _handle_torrent_callback(query, ctx: ContextTypes.DEFAULT_TYPE, token:
         await query.answer("❌ Сессия истекла. Отправьте magnet/.torrent заново.", show_alert=True)
         return
     meta: TorrentMeta = session["meta"]
-    media_only = config.TORRENT_MEDIA_ONLY
+    try:
+        await _download_confirmed_torrent(query, ctx, meta)
+    finally:
+        if meta.source.endswith(".torrent"):
+            try:
+                Path(meta.source).unlink(missing_ok=True)
+            except OSError:
+                pass
 
+
+async def _download_confirmed_torrent(query, ctx, meta: TorrentMeta) -> None:
+    user = query.from_user
     if not disk_has_capacity(config.DOWNLOAD_DIR, meta.total_size or 0):
         await query.edit_message_text("⚠️ Недостаточно свободного места для этой раздачи.")
-        try:
-            Path(meta.source).unlink(missing_ok=True)
-        except Exception:
-            pass
         return
 
     dl_id = db.add_download(user.id, f"torrent:{meta.name[:80]}")
     db.update_download(dl_id, title=meta.name, format_id="torrent",
                        quality="Торрент", status="downloading")
 
-    # Валидируем каталог ДО создания статусного сообщения и cancel-флага:
-    # ранний return после их создания оставлял «висячий» флаг в user_data.
     tmp_dir = config.DOWNLOAD_DIR / f"user_{user.id}" / f"tor_{dl_id}"
-    try:
-        tmp_dir.resolve().relative_to(config.DOWNLOAD_DIR.resolve())
-    except ValueError:
-        logger.error("Torrent dir path traversal: %s", tmp_dir)
-        db.update_download(dl_id, status="error", error="download dir validation failed")
-        await query.answer("❌ Внутренняя ошибка.", show_alert=True)
-        return
-
     cancel_flag = [False]
     cancel_kb = InlineKeyboardMarkup([[InlineKeyboardButton("🛑 Отменить", callback_data="cancel")]])
-    status_msg = await query.edit_message_text(
-        f"⬇️ Скачиваю торрент: <b>{_esc(meta.name[:120])}</b>\n\n⏳ Подключаюсь к пирам…",
-        parse_mode=ParseMode.HTML, reply_markup=cancel_kb,
-    )
-    ctx.user_data.setdefault("_cancel_flags", {})[_session_key(status_msg.chat_id, status_msg.message_id)] = cancel_flag
+    status_msg = query.message
+    status_key = None
+    final_status = None
 
     async def _on_progress(tracker: ProgressTracker) -> None:
         if cancel_flag[0]:
@@ -1491,9 +1484,24 @@ async def _handle_torrent_callback(query, ctx: ContextTypes.DEFAULT_TYPE, token:
         except TelegramError:
             pass
 
-    sem: asyncio.Semaphore = ctx.bot_data["_download_sem"]
-    _active_dir = _mark_dir_active(tmp_dir)
+    _active_dir = None
     try:
+        try:
+            tmp_dir.resolve().relative_to(config.DOWNLOAD_DIR.resolve())
+        except ValueError:
+            logger.error("Torrent dir path traversal: %s", tmp_dir)
+            final_status = "error"
+            db.update_download(dl_id, status=final_status, error="download dir validation failed")
+            await query.answer("❌ Внутренняя ошибка.", show_alert=True)
+            return
+        _active_dir = _mark_dir_active(tmp_dir)
+        status_msg = await query.edit_message_text(
+            f"⬇️ Скачиваю торрент: <b>{_esc(meta.name[:120])}</b>\n\n⏳ Подключаюсь к пирам…",
+            parse_mode=ParseMode.HTML, reply_markup=cancel_kb,
+        )
+        status_key = _session_key(status_msg.chat_id, status_msg.message_id)
+        ctx.user_data.setdefault("_cancel_flags", {})[status_key] = cancel_flag
+        sem: asyncio.Semaphore = ctx.bot_data["_download_sem"]
         if sem.locked():
             try:
                 await status_msg.edit_text(
@@ -1509,12 +1517,13 @@ async def _handle_torrent_callback(query, ctx: ContextTypes.DEFAULT_TYPE, token:
             results = await download_torrent(
                 meta=meta, output_dir=tmp_dir,
                 progress_callback=_on_progress, cancel_flag=cancel_flag,
-                media_only=media_only,
+                media_only=config.TORRENT_MEDIA_ONLY,
             )
 
         if not (db.is_super_admin(user.id) or db.is_authorized(user.id)):
             logger.info("User %s revoked during torrent %d", user.id, dl_id)
-            db.update_download(dl_id, status="error", error="access revoked before delivery")
+            final_status = "error"
+            db.update_download(dl_id, status=final_status, error="access revoked before delivery")
             try:
                 await status_msg.edit_text("🚫 Ваш доступ был отозван. Файлы не доставлены.")
             except TelegramError:
@@ -1524,7 +1533,8 @@ async def _handle_torrent_callback(query, ctx: ContextTypes.DEFAULT_TYPE, token:
             return
 
         if not results:
-            db.update_download(dl_id, status="error", error="no media files")
+            final_status = "error"
+            db.update_download(dl_id, status=final_status, error="no media files")
             await status_msg.edit_text("⚠️ В раздаче не оказалось медиа-файлов для отправки.")
             return
 
@@ -1546,6 +1556,11 @@ async def _handle_torrent_callback(query, ctx: ContextTypes.DEFAULT_TYPE, token:
             await status_msg.edit_text("⛔ Загрузка торрента отменена.")
         except TelegramError:
             pass
+    except asyncio.CancelledError:
+        cancel_flag[0] = True
+        if final_status is None:
+            db.update_download(dl_id, status="cancelled", error="CANCELLED")
+        raise
     except TimeoutError:
         db.update_download(dl_id, status="error", error="timeout")
         try:
@@ -1562,14 +1577,11 @@ async def _handle_torrent_callback(query, ctx: ContextTypes.DEFAULT_TYPE, token:
         except TelegramError:
             pass
     finally:
-        _unmark_dir_active(_active_dir)
-        ctx.user_data.get("_cancel_flags", {}).pop(_session_key(status_msg.chat_id, status_msg.message_id), None)
-        if not download_work_in_progress(tmp_dir):
-            shutil.rmtree(tmp_dir, ignore_errors=True)
-        try:
-            Path(meta.source).unlink(missing_ok=True)
-        except Exception:
-            pass
+        ctx.user_data.get("_cancel_flags", {}).pop(status_key, None)
+        if _active_dir is not None:
+            _unmark_dir_active(_active_dir)
+            if not download_work_in_progress(tmp_dir):
+                shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
 def _external_network_allowed() -> bool:
@@ -3402,14 +3414,14 @@ async def _handle_deliver_callback(query, ctx, data: str):
                 pd['file_size'] = restored_entry.file_size
 
     if not pd:
-        await query.answer(
-            "❌ Сессия доставки истекла. Скачайте файл заново.",
-            show_alert=True,
-        )
-        try:
-            await query.edit_message_text("❌ Сессия доставки истекла. Отправьте ссылку заново.")
-        except TelegramError:
-            pass
+        if query.message.chat_id == query.from_user.id:
+            try:
+                await query.edit_message_text("❌ Сессия доставки истекла. Отправьте ссылку заново.")
+                return
+            except TelegramError:
+                pass
+        await _send_transient(ctx, query.message.chat_id, "Эта доставка вам недоступна. Ваши файлы — в /queue.",
+                              message_thread_id=getattr(query.message, 'message_thread_id', None))
         return
 
     token: str = pd["token"]

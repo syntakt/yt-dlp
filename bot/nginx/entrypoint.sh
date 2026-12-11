@@ -91,13 +91,16 @@ echo "[nginx-ssl] Конфигурация: https://${DOMAIN}:${HTTPS_PORT} → 
 # ── Сертификат: проверяем наличие LE cert в volume ────────────────────────────
 # Если LE cert уже получен ранее (persisted в volume) — копируем его.
 # Если нет — генерируем self-signed (будет заменён при успешном certbot).
+HAVE_LE=0
 if [ -f "$LE_DIR/fullchain.pem" ] && [ -f "$LE_DIR/privkey.pem" ]; then
-    cp -f "$LE_DIR/fullchain.pem" "$CERT_DIR/fullchain.pem"
-    cp -f "$LE_DIR/privkey.pem"   "$CERT_DIR/privkey.pem"
-    chmod 600 "$CERT_DIR/privkey.pem"
-    echo "[nginx-ssl] Let's Encrypt сертификат загружен из volume"
     HAVE_LE=1
-elif [ ! -f "$CERT_DIR/fullchain.pem" ]; then
+    if python3 "$(dirname "$0")/install-certificate.py" "$LE_DIR" "$CERT_DIR"; then
+        echo "[nginx-ssl] Let's Encrypt сертификат загружен из volume"
+    else
+        echo "[nginx-ssl] Сохранённый сертификат Certbot не прошёл установку; проверяю текущую пару" >&2
+    fi
+fi
+if [ ! -f "$CERT_DIR/fullchain.pem" ] || [ ! -f "$CERT_DIR/privkey.pem" ]; then
     echo "[nginx-ssl] Генерирую временный self-signed сертификат..."
     openssl req -x509 -nodes -days 3650 \
         -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
@@ -105,10 +108,8 @@ elif [ ! -f "$CERT_DIR/fullchain.pem" ]; then
         -out    "$CERT_DIR/fullchain.pem" \
         -subj   "/CN=${DOMAIN}" 2>/dev/null
     chmod 600 "$CERT_DIR/privkey.pem"
-    HAVE_LE=0
     echo "[nginx-ssl] Self-signed cert готов (EC P-256)"
-else
-    HAVE_LE=0
+elif [ "$HAVE_LE" = 0 ]; then
     echo "[nginx-ssl] Используется существующий сертификат"
 fi
 
@@ -147,11 +148,7 @@ if [ "$ENABLE_CERTBOT" = "true" ]; then
             fi
 
             if [ "$CERTBOT_RESULT" = "0" ] && [ -f "$LE_DIR/fullchain.pem" ]; then
-                cp -f "$LE_DIR/fullchain.pem" "$CERT_DIR/fullchain.pem"
-                cp -f "$LE_DIR/privkey.pem"   "$CERT_DIR/privkey.pem"
-                chmod 600 "$CERT_DIR/privkey.pem"
-                nginx -t
-                nginx -s reload
+                python3 "$(dirname "$0")/install-certificate.py" "$LE_DIR" "$CERT_DIR" --reload
                 echo "[nginx-ssl] ✓ Let's Encrypt сертификат установлен!"
                 openssl x509 -in "$CERT_DIR/fullchain.pem" -noout \
                     -subject -issuer -dates 2>/dev/null | sed 's/^/[nginx-ssl]   /'

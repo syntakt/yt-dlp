@@ -65,17 +65,19 @@ def test_deploy_renew_rejects_unexpected_arguments(tmp_path, args):
 
 
 @pytest.mark.parametrize(('enabled', 'certbot_status'), [('true', 0), ('true', 1), ('false', 0)])
-def test_startup_renews_existing_custom_domain_and_preserves_on_failure(tmp_path, enabled, certbot_status):
+def test_startup_renews_existing_custom_domain_and_preserves_on_failure(tmp_path, enabled, certbot_status,
+                                                                       make_tls_pair):
     nginx_dir = tmp_path / 'nginx'
     (nginx_dir / 'templates').mkdir(parents=True)
     (nginx_dir / 'templates/nginx.conf.template').write_text('synthetic nginx config')
     le_dir = tmp_path / 'le'
     lineage = le_dir / 'live/downloads.example.org'
-    lineage.mkdir(parents=True)
-    (lineage / 'fullchain.pem').write_text('original-certificate')
-    (lineage / 'privkey.pem').write_text('synthetic-key')
+    original = make_tls_pair(lineage)
+    issued = tmp_path / 'issued'
+    renewed_cert = make_tls_pair(issued)
     entrypoint = tmp_path / 'entrypoint.sh'
     renew = tmp_path / 'renew-certificate.sh'
+    shutil.copy(ROOT / 'nginx/install-certificate.py', tmp_path)
     for name, target in [('entrypoint.sh', entrypoint), ('renew-certificate.sh', renew)]:
         text = (ROOT / 'nginx' / name).read_text()
         text = text.replace('/etc/nginx', str(nginx_dir)).replace('/etc/letsencrypt', str(le_dir))
@@ -89,7 +91,7 @@ def test_startup_renews_existing_custom_domain_and_preserves_on_failure(tmp_path
         if name == 'certbot':
             text = '#!/bin/sh\nprintf "certbot %s\\n" "$*" >> "$TEST_CALLS"\n'
             if certbot_status == 0:
-                text += 'printf renewed-certificate > "$TEST_LINEAGE/fullchain.pem"\n'
+                text += 'cp "$TEST_ISSUED/fullchain.pem" "$TEST_ISSUED/privkey.pem" "$TEST_LINEAGE/"\n'
             text += f'exit {certbot_status}\n'
         elif name == 'nginx':
             text = '#!/bin/sh\nprintf "nginx %s\\n" "$*" >> "$TEST_CALLS"\n'
@@ -99,8 +101,10 @@ def test_startup_renews_existing_custom_domain_and_preserves_on_failure(tmp_path
             text = '#!/bin/sh\nexit 0\n'
         executable(binaries / name, text)
     result = subprocess.run(['sh', str(entrypoint)], capture_output=True, text=True, timeout=10,
-                            env={'PATH': f'{binaries}:/usr/bin:/bin', 'SSLIP_DOMAIN': 'downloads.example.org',
-                                 'ENABLE_CERTBOT': enabled, 'TEST_CALLS': str(calls), 'TEST_LINEAGE': str(lineage)})
+                            env={'PATH': f'{binaries}:{Path(sys.executable).parent}:/usr/bin:/bin',
+                                 'SSLIP_DOMAIN': 'downloads.example.org', 'ENABLE_CERTBOT': enabled,
+                                 'TEST_CALLS': str(calls), 'TEST_LINEAGE': str(lineage),
+                                 'TEST_ISSUED': str(issued)})
     assert result.returncode == 0, result.stderr
     history = calls.read_text()
     assert 'nginx -g daemon off;' in history
@@ -115,6 +119,5 @@ def test_startup_renews_existing_custom_domain_and_preserves_on_failure(tmp_path
         assert 'certbot' not in history
     renewed = enabled == 'true' and certbot_status == 0
     assert ('nginx -s reload' in history) == renewed
-    expected = 'renewed-certificate' if renewed else 'original-certificate'
-    assert (nginx_dir / 'ssl/fullchain.pem').read_text() == expected
+    assert (nginx_dir / 'ssl/fullchain.pem').read_bytes() == (renewed_cert if renewed else original)
     assert (nginx_dir / 'ssl/privkey.pem').stat().st_mode & 0o777 == 0o600

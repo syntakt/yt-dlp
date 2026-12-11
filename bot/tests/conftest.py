@@ -1,6 +1,7 @@
 """Keep persistent state isolated for every regression test."""
 
 from pathlib import Path
+import subprocess
 import sys
 
 import pytest
@@ -16,3 +17,16 @@ def isolated_database(tmp_path, monkeypatch):
     database.init_db()
     yield
     database.close_connection()
+
+
+@pytest.fixture
+def make_tls_pair():
+    def create(directory, domain='downloads.example.org'):
+        directory.mkdir(parents=True, exist_ok=True)
+        subprocess.run(['openssl', 'req', '-x509', '-nodes', '-days', '1', '-newkey', 'ec',
+                        '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-subj', f'/CN={domain}',
+                        '-addext', f'subjectAltName=DNS:{domain}',
+                        '-keyout', str(directory / 'privkey.pem'), '-out', str(directory / 'fullchain.pem')],
+                       check=True, capture_output=True)
+        return (directory / 'fullchain.pem').read_bytes()
+    return create
