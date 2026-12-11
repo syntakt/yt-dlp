@@ -120,6 +120,7 @@ class NetworkBoundaryTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_child_thread_request_cannot_reach_private_dns(self):
         private = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 80))]
+
         def request(_ydl, _req):
             return socket.getaddrinfo("rebound.example", 80)
         with (
@@ -216,6 +217,7 @@ class WorkerLifetimeTests(unittest.IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp) / "download"
             out.mkdir()
+
             def worker():
                 started.set()
                 release.wait(5)
@@ -414,11 +416,14 @@ class CallbackPolicyTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_upload_stream_does_not_read_entire_file(self):
         telegram = mock.AsyncMock()
+
         class ReadGuard:
             def __enter__(self):
                 return self
+
             def __exit__(self, *exc):
                 return False
+
             def read(self, *args):
                 raise AssertionError("InputFile eagerly read the file")
         result = downloader.DownloadResult(True, Path("video.mp4"), file_size=100)
@@ -470,6 +475,7 @@ class TorrentProcessTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_cancelling_magnet_metadata_terminates_process(self):
         started = asyncio.Event()
+
         async def wait():
             started.set()
             await asyncio.Future()

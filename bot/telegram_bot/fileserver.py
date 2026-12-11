@@ -78,6 +78,7 @@ _TRUSTED_PROXY_CIDRS = _parse_trusted_proxy_cidrs()
 
 # ── Реестр файлов ────────────────────────────────────────────────────────────────
 
+
 @dataclass
 class FileEntry:
     path: Path
@@ -645,7 +646,6 @@ async def _handle_download(request: web.Request) -> web.StreamResponse:
     finally:
         entry.busy = False
         # Keep the reservation on failure; a retry has a finite transfer budget.
-
 
 
 async def _handle_health(request: web.Request) -> web.Response:

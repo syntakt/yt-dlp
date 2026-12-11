@@ -50,7 +50,7 @@ def context():
     message.delete = mock.AsyncMock()
     query = bot._MessageQuery(message, user)
     ctx = SimpleNamespace(user_data={}, bot_data={'_download_sem': asyncio.Semaphore(1),
-                                                '_metadata_sem': asyncio.Semaphore(1)}, bot=mock.AsyncMock())
+                                                  '_metadata_sem': asyncio.Semaphore(1)}, bot=mock.AsyncMock())
     update = SimpleNamespace(effective_user=user, effective_chat=SimpleNamespace(id=1),
                              effective_message=message, message=message, callback_query=query)
     db.upsert_user(1, '', '')
@@ -80,7 +80,7 @@ def test_auto_size_includes_audio_and_mux_reserve():
 
 def test_auto_size_uses_requested_language_and_codec():
     video = info(formats=[fmt('v', size=700), fmt('ru', size=100, audio=True, lang='ru'),
-                         fmt('en', size=500, audio=True, lang='en')])
+                          fmt('en', size=500, audio=True, lang='en')])
     assert media.auto_format(video, 1000, 'ru', True).format_id == 'v'
     assert media.auto_format(video, 1000, 'en', True) is None
     assert media.auto_format(video, 1000, 'de', True) is None
@@ -145,6 +145,7 @@ def test_subtitle_download_uses_selected_source_and_does_not_download_video(tmp_
         def extract_info(self, *args, **kwargs):
             (tmp_path / 'test.ru.vtt').write_text('WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nТекст\n')
             return {}
+
     async def run():
         with mock.patch.object(downloader, 'SafeYoutubeDL', YDL):
             result = await downloader.download_video(URL, 'best', tmp_path, subtitle_lang='ru',
@@ -185,6 +186,7 @@ def test_full_download_options_delivery_restart_and_file_id_reuse(tmp_path):
         video = info(formats=[fmt('v'), fmt('a', audio=True, lang='ru')])
         bot._save_session_safe(1, 10, URL, video, 1, ctx=ctx)
         store.preferences(1, {'quality': '720', 'audio_language': 'ru', 'compatible': True})
+
         async def download(**kwargs):
             path = kwargs['output_dir'] / 'result.mp4'
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -243,7 +245,8 @@ def test_subscription_monitor_bounded_notifications_and_rechecks_unsubscribe():
             conn.execute('UPDATE subscriptions SET checked=0')
         ui = features.Features(bot)
         video = info(is_playlist=True, playlist_entries=[{'index': i, 'title': str(i),
-                      'url': f'https://www.youtube.com/watch?v=abcdefghij{i}'} for i in range(8)])
+                                                          'url': f'https://www.youtube.com/watch?v=abcdefghij{i}'} for i in range(8)])
+
         async def finish(_):
             raise asyncio.CancelledError
         with mock.patch.object(features.worker_rpc, 'get_video_info', return_value=video), \
@@ -254,6 +257,7 @@ def test_subscription_monitor_bounded_notifications_and_rechecks_unsubscribe():
         assert ctx.bot.send_message.call_args.args[1].count('https://') == 5
         with db.get_connection() as conn:
             conn.execute('UPDATE subscriptions SET checked=0')
+
         async def concurrent_unsubscribe(_):
             store.unsubscribe(row['id'], 1)
             return video
@@ -424,8 +428,8 @@ def test_deploy_uses_compose_dotenv_interpolation_and_duplicate_keys(tmp_path):
     for name in ('deploy.sh', 'docker-compose.yml', 'docker-compose.cloudflare.yml'):
         shutil.copyfile(root / name, tmp_path / name)
     (tmp_path / '.env').write_text('BASE_MODE=true\nENABLE_CLOUDFLARED=false\n'
-                                 'ENABLE_CLOUDFLARED="${BASE_MODE}" # last assignment wins\n'
-                                 "COMPOSE_PROFILES='ssl,pot'\nENABLE_POT_PROVIDER=${BASE_MODE}\n")
+                                   'ENABLE_CLOUDFLARED="${BASE_MODE}" # last assignment wins\n'
+                                   "COMPOSE_PROFILES='ssl,pot'\nENABLE_POT_PROVIDER=${BASE_MODE}\n")
     binaries = tmp_path / 'bin'
     binaries.mkdir()
     # Only the read-only config command reaches the real Compose binary.
@@ -446,6 +450,7 @@ def test_deploy_uses_compose_dotenv_interpolation_and_duplicate_keys(tmp_path):
 
 def test_http_resume_completion_survives_restart(tmp_path):
     from aiohttp import ClientSession
+
     async def run():
         context()
         download_id = db.add_download(1, URL)
@@ -478,6 +483,7 @@ def test_subtitle_only_ignores_video_size_estimate(tmp_path):
         query, ctx, _ = context()
         bot._save_session_safe(1, 10, URL, info(), 1, ctx=ctx)
         store.preferences(1, {'quality': 'auto', 'subtitle_language': 'zh-Hans-orig', 'subtitle_format': 'txt'})
+
         async def download(**kwargs):
             assert kwargs['subtitle_lang'] == 'zh-Hans-orig'
             assert kwargs['subtitle_format'] == 'txt'

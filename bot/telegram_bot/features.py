@@ -121,9 +121,9 @@ class Features:
             rows.append([Button(codes[index], callback_data=f'fx:lang:{kind}:{index}')])
         nav = []
         if page:
-            nav.append(Button('←', callback_data=f'fx:langs:{kind}:{page-1}'))
+            nav.append(Button('←', callback_data=f'fx:langs:{kind}:{page - 1}'))
         if len(codes) > (page + 1) * 12:
-            nav.append(Button('→', callback_data=f'fx:langs:{kind}:{page+1}'))
+            nav.append(Button('→', callback_data=f'fx:langs:{kind}:{page + 1}'))
         if nav:
             rows.append(nav)
         rows.append([Button('Параметры', callback_data='fx:options')])
@@ -135,6 +135,7 @@ class Features:
         if error:
             await query.answer(error, show_alert=True)
             return
+
         async def run():
             try:
                 if data.startswith('pl:'):
@@ -222,9 +223,9 @@ class Features:
                 ctx.user_data['_playlist_input'] = (query, time.monotonic())
                 rows = []
                 if page:
-                    rows.append([Button('←', callback_data=f'fx:items:{page-1}')])
+                    rows.append([Button('←', callback_data=f'fx:items:{page - 1}')])
                 if len(info.playlist_entries) > (page + 1) * 15:
-                    rows.append([Button('→', callback_data=f'fx:items:{page+1}')])
+                    rows.append([Button('→', callback_data=f'fx:items:{page + 1}')])
                 rows.append([Button('Параметры', callback_data='fx:options')])
                 text = '\n'.join(f'{entry["index"]}. {entry["title"][:40]}' for entry in entries)
                 await edit(query, text + f'\n\nОтветьте номерами: 1,3,7-10. До {config.MAX_PLAYLIST_ITEMS} элементов.', rows)
@@ -258,7 +259,7 @@ class Features:
             if not info:
                 raise ValueError('Сессия истекла. Отправьте ссылку заново.')
             indices = media.playlist_indices(text, config.MAX_PLAYLIST_ITEMS,
-                                            max((e['index'] for e in info.playlist_entries), default=0))
+                                             max((e['index'] for e in info.playlist_entries), default=0))
         except ValueError as exc:
             await update.message.reply_text(str(exc))
             return True
@@ -382,7 +383,7 @@ class Features:
     async def subscriptions(self, update, ctx):
         rows = store.subscriptions(update.effective_user.id)
         await update.effective_message.reply_text('Ваши подписки (проверка раз в 6 часов):' if rows else 'Подписок нет. Добавить: /subscribe URL',
-            reply_markup=Markup([[Button('Удалить: ' + row['title'][:50], callback_data=f'fx:unsubscribe:{row["id"]}')] for row in rows]) if rows else None)
+                                                  reply_markup=Markup([[Button('Удалить: ' + row['title'][:50], callback_data=f'fx:unsubscribe:{row["id"]}')] for row in rows]) if rows else None)
 
     async def monitor(self, app):
         while True:
@@ -402,9 +403,9 @@ class Features:
                         if not any(item['id'] == row['id'] for item in store.subscriptions(owner)):
                             continue
                         await app.bot.send_message(row['chat_id'], 'Новые выпуски: ' + row['title'][:100] + '\n\n'
-                            + '\n\n'.join(entry['title'][:150] + '\n' + entry['url'] for entry in fresh)
-                            + '\n\nОтправьте нужную ссылку боту для выбора загрузки. /subscriptions — отключить.',
-                            disable_web_page_preview=True)
+                                                   + '\n\n'.join(entry['title'][:150] + '\n' + entry['url'] for entry in fresh)
+                                                   + '\n\nОтправьте нужную ссылку боту для выбора загрузки. /subscriptions — отключить.',
+                                                   disable_web_page_preview=True)
                     seen = list(dict.fromkeys([entry['url'] for entry in entries] + seen))[:200]
                 except (RuntimeError, TimeoutError, TelegramError, ValueError):
                     # Keep the previous baseline on failure, with a bounded retry interval.

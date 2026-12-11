@@ -66,7 +66,7 @@ def test_deploy_renew_rejects_unexpected_arguments(tmp_path, args):
 
 @pytest.mark.parametrize(('enabled', 'certbot_status'), [('true', 0), ('true', 1), ('false', 0)])
 def test_startup_renews_existing_custom_domain_and_preserves_on_failure(tmp_path, enabled, certbot_status,
-                                                                       make_tls_pair):
+                                                                        make_tls_pair):
     nginx_dir = tmp_path / 'nginx'
     (nginx_dir / 'templates').mkdir(parents=True)
     (nginx_dir / 'templates/nginx.conf.template').write_text('synthetic nginx config')

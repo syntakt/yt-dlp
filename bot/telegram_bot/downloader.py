@@ -113,6 +113,7 @@ async def run_blocking(func, *args, on_finished=None):
             on_finished()
         raise
     # Cancellation of an awaiter must not free a still-running worker's slot.
+
     def finished(done):
         slots.release()
         if on_finished:
@@ -396,9 +397,9 @@ class VideoInfo:
     def views_str(self) -> str:
         v = self.view_count or 0
         if v >= 1_000_000:
-            return f"{v/1_000_000:.1f}M"
+            return f"{v / 1_000_000:.1f}M"
         if v >= 1_000:
-            return f"{v/1_000:.1f}K"
+            return f"{v / 1_000:.1f}K"
         return str(v)
 
 
@@ -1122,6 +1123,7 @@ async def download_subtitles(url, output_dir, subtitle_lang, source, extension, 
                 subtitlesformat='vtt', outtmpl=str(output_dir / '%(id)s.%(ext)s'))
     if extension == 'srt':
         opts['postprocessors'] = [{'key': 'FFmpegSubtitlesConvertor', 'format': 'srt'}]
+
     def extract():
         with _guard_network(), SafeYoutubeDL(opts) as ydl:
             return ydl.extract_info(url, download=True)
@@ -1149,6 +1151,7 @@ async def search_videos(query):
         raise ValueError('Запрос поиска: от 1 до 200 символов')
     opts = _base_opts()
     opts.update(skip_download=True, extract_flat=True, playlistend=5)
+
     def extract():
         with _guard_network(), SafeYoutubeDL(opts) as ydl:
             return ydl.extract_info('ytsearch5:' + query, download=False)
@@ -1535,6 +1538,7 @@ def parse_torrent_file(path) -> TorrentMeta:
     info = meta.get(b"info")
     if not isinstance(info, dict):
         raise ValueError("invalid torrent: missing info dict")
+
     def component(value):
         if not isinstance(value, bytes):
             raise ValueError("Invalid torrent path component")

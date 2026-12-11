@@ -43,7 +43,8 @@ def run_tests(*tests, pattern=None, ci=False, flaky: bool | None = None):
     run_flaky = flaky or (flaky is None and not ci)
 
     pytest_args = args.pytest_args or os.getenv('HATCH_TEST_ARGS', '')
-    arguments = ['pytest', '-Werror', '--tb=short', *shlex.split(pytest_args)]
+    # Discover core tests by default. Explicit file selectors still take precedence.
+    arguments = ['pytest', '-Werror', '--tb=short', '-o', 'testpaths=test', *shlex.split(pytest_args)]
     if ci:
         arguments.append('--color=yes')
     if pattern:

@@ -82,6 +82,7 @@ logger = logging.getLogger(__name__)
 
 class _TokenMaskFilter(logging.Filter):
     """Заменяет токен бота на <TOKEN> во всех лог-сообщениях."""
+
     def __init__(self, token: str):
         super().__init__()
         self._token = token
@@ -125,6 +126,7 @@ class _TokenMaskFilter(logging.Filter):
 
 class _TokenMaskFormatter(logging.Formatter):
     """Форматтер, маскирующий токен в финальном выводе (включая traceback)."""
+
     def __init__(self, token: str, fmt=None, datefmt=None):
         super().__init__(fmt=fmt, datefmt=datefmt)
         self._token = token
@@ -135,9 +137,10 @@ class _TokenMaskFormatter(logging.Formatter):
             output = output.replace(self._token, "<TOKEN>")
         return _safe_error_text(output)
 
+
 # ── Session state keys ───────────────────────────────────────────────────────────
 KEY_MAIN_MENU_MSG = "main_menu_msg_id"  # message_id последнего сообщения главного меню
-KEY_QUALITY_MSG   = "quality_menu_msg_id"  # message_id меню выбора качества (для удаления при новой ссылке)
+KEY_QUALITY_MSG = "quality_menu_msg_id"  # message_id меню выбора качества (для удаления при новой ссылке)
 KEY_BOUND_SESSIONS = "_bound_sessions"
 KEY_RESOLVE_SESSIONS = "_resolve_sessions"
 KEY_TORRENT_SESSIONS = "_torrent_sessions"  # token -> {"meta": TorrentMeta}
@@ -251,7 +254,6 @@ def _remember_bound_session(ctx, chat_id: int, message_id: int, url: str, info: 
 def _forget_bound_session(ctx, chat_id: int, message_id: int) -> None:
     sessions = ctx.user_data.get(KEY_BOUND_SESSIONS) or {}
     sessions.pop(_session_key(chat_id, message_id), None)
-
 
 
 def _restore_session(ctx, chat_id: int, message_id: int, user_id: int = 0):
@@ -488,8 +490,8 @@ def _build_main_menu(user_obj) -> tuple[str, InlineKeyboardMarkup]:
         f"👋 Привет, <b>{_esc(user_obj.first_name)}</b>!\n\n"
         "Я помогу тебе скачать видео или аудио с популярных сайтов.\n"
         "Просто отправь мне ссылку на видео!\n\n"
-        + SUPPORTED_SITES_TEXT +
-        "\n\n📋 <b>Команды:</b>\n"
+        + SUPPORTED_SITES_TEXT
+        + "\n\n📋 <b>Команды:</b>\n"
         "/help — справка\n"
         "/history — история загрузок\n"
         "/status — статус бота\n\n"
@@ -1184,7 +1186,7 @@ async def handle_inline_query(update: Update, ctx: ContextTypes.DEFAULT_TYPE) ->
     results = [
         InlineQueryResultArticle(
             id=f"dl_{i}",
-            title=f"📥 Скачать {'видео/аудио' if i == 0 else f'ссылку {i+1}'}",
+            title=f"📥 Скачать {'видео/аудио' if i == 0 else f'ссылку {i + 1}'}",
             description=u[:120],
             input_message_content=InputTextMessageContent(u),
         )
@@ -1644,7 +1646,7 @@ async def _deliver_results_batch(chat_id: int, results: list[DownloadResult], ct
             base = config.DIRECT_BASE_URL or config.PUBLIC_BASE_URL or config.RELAY_BASE_URLS[0]
             link = f'{base}/info/{token}'
             title = result.title or result.file_path.stem
-            fs_lines.append(f'{len(fs_lines)+1}. <a href="{_html.escape(link, quote=True)}">'
+            fs_lines.append(f'{len(fs_lines) + 1}. <a href="{_html.escape(link, quote=True)}">'
                             f'{_esc(title[:60])}</a>  {_human_size(result.file_size)}')
             sent += 1
             continue
@@ -2779,7 +2781,7 @@ async def _handle_download_callback(query, ctx, data: str):
 
     # Сохраняем до возможного удаления сообщения (при фото-меню)
     _session_chat_id = query.message.chat_id
-    _session_msg_id  = query.message.message_id
+    _session_msg_id = query.message.message_id
 
     # Меню выбора качества трансформируется в сообщение прогресса —
     # сбрасываем ключ, чтобы следующий URL не пытался удалить уже изменившееся сообщение.
@@ -2875,13 +2877,13 @@ async def _handle_download_callback(query, ctx, data: str):
                          server_sponsorblock=config.SPONSORBLOCK_MODE, embed_metadata=config.EMBED_METADATA,
                          embed_thumbnail=config.EMBED_THUMBNAIL, embed_chapters=config.EMBED_CHAPTERS)
     cache_key = media_options.cache_key(url, cache_options, live=info.is_live,
-                                         cookies=bool(config.COOKIES_FILE) or split_chapters)
+                                        cookies=bool(config.COOKIES_FILE) or split_chapters)
     ready = feature_store.ready_delivery(user.id, cache_key) if user_options['skip_duplicates'] else None
     if ready:
         entry = fileserver.get_entry(fileserver.token_for_key(ready['token_key']))
         if entry:
             await query.message.reply_text('Этот файл уже готов. Выберите доставку:',
-                reply_markup=InlineKeyboardMarkup(_build_delivery_buttons(ready['download_id'], entry.file_size)))
+                                           reply_markup=InlineKeyboardMarkup(_build_delivery_buttons(ready['download_id'], entry.file_size)))
             with db.get_connection() as conn:
                 conn.execute("DELETE FROM download_history WHERE id=? AND user_id=? AND status='pending'", (dl_id, user.id))
             return
@@ -3597,7 +3599,6 @@ async def _handle_deliver_callback(query, ctx, data: str):
                 pass
 
 
-
 async def _handle_playlist_callback(query, ctx, data: str):
     parts = data.split(":")
     try:
@@ -4124,9 +4125,9 @@ def _human_size(n) -> str:
 
 def _fmt_num(n: int) -> str:
     if n >= 1_000_000:
-        return f"{n/1_000_000:.1f}М"
+        return f"{n / 1_000_000:.1f}М"
     if n >= 1_000:
-        return f"{n/1_000:.1f}К"
+        return f"{n / 1_000:.1f}К"
     return str(n)
 
 
@@ -4213,8 +4214,8 @@ async def _post_init(application) -> None:
     # Устанавливаем список команд (видны при вводе "/" в Telegram)
     try:
         await application.bot.set_my_commands([
-            BotCommand("start",   "Главное меню"),
-            BotCommand("menu",    "Все команды"),
+            BotCommand("start", "Главное меню"),
+            BotCommand("menu", "Все команды"),
             BotCommand("history", "История загрузок"),
             BotCommand('settings', 'Мои настройки загрузки'),
             BotCommand('queue', 'Очередь, доставка и повтор'),
@@ -4222,10 +4223,10 @@ async def _post_init(application) -> None:
             BotCommand('search', 'Поиск видео на YouTube'),
             BotCommand('subscribe', 'Подписаться на новые выпуски'),
             BotCommand('subscriptions', 'Управление подписками'),
-            BotCommand("status",  "Статус бота"),
-            BotCommand("cancel",  "Отменить загрузку"),
-            BotCommand("clean",   "Очистить чат от сообщений бота"),
-            BotCommand("help",    "Справка"),
+            BotCommand("status", "Статус бота"),
+            BotCommand("cancel", "Отменить загрузку"),
+            BotCommand("clean", "Очистить чат от сообщений бота"),
+            BotCommand("help", "Справка"),
         ])
     except Exception as e:
         logger.warning("set_my_commands failed: %s", e)
@@ -4286,7 +4287,7 @@ async def _cleanup_job() -> None:
 
     ttl_hours = max(1, ttl // 3600)
     old_sessions = await db.aio(db.cleanup_old_sessions, ttl_hours)
-    old_history  = await db.aio(db.cleanup_old_history, 30)
+    old_history = await db.aio(db.cleanup_old_history, 30)
 
     if removed or old_sessions or old_history:
         logger.info(
@@ -4359,14 +4360,14 @@ def main():
 
     # Локальный Bot API сервер снимает лимит 50 МБ → до 2 ГБ
     if config.LOCAL_API_SERVER:
-        base_url      = f"{config.LOCAL_API_SERVER}/bot"
+        base_url = f"{config.LOCAL_API_SERVER}/bot"
         base_file_url = f"{config.LOCAL_API_SERVER}/file/bot"
         # local_mode=True: PTB передаёт пути к файлам вместо их содержимого
         builder = builder.base_url(base_url).base_file_url(base_file_url).local_mode(True)
         logger.info("Используется локальный Bot API сервер: %s", config.LOCAL_API_SERVER)
 
     # Большие таймауты: файлы до 1.6 ГБ могут загружаться долго
-    read_timeout  = 300.0   # 5 минут на чтение ответа при отправке большого файла
+    read_timeout = 300.0   # 5 минут на чтение ответа при отправке большого файла
     write_timeout = 300.0   # 5 минут на запись (upload)
 
     if config.PROXY_URL and not config.LOCAL_API_SERVER:

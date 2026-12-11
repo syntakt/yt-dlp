@@ -115,6 +115,7 @@ def test_quick_url_requires_live_lease(tmp_path, master, quick, url, want_enable
 def test_client_ip_separates_nginx_and_enabled_tunnel(monkeypatch):
     monkeypatch.setattr(fileserver, '_TRUSTED_PROXY_CIDRS', [ipaddress.ip_network('10.10.2.0/24')])
     headers = {'X-Real-IP': '2001:db8:0:0::1', 'CF-Connecting-IP': '192.0.2.1'}
+
     def client(peer):
         return fileserver._client_ip(SimpleNamespace(remote=peer, headers=headers))
     monkeypatch.setattr(fileserver, '_CLOUDFLARED_ENABLED', False)

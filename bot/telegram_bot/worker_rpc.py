@@ -205,7 +205,7 @@ async def download_video(url, format_id, output_dir, progress_callback=None, can
 
 async def download_playlist(url, format_id, output_dir, max_items=10, cancel_flag=None, **kwargs):
     values = await _call('playlist', dict(url=url, format_id=format_id, output_dir=str(output_dir),
-                                        max_items=max_items, **kwargs),
+                                          max_items=max_items, **kwargs),
                          output=output_dir, timeout=config.DOWNLOAD_TIMEOUT * max(1, max_items),
                          cancel_flag=cancel_flag, total_limit=3 * config.MAX_PLAYLIST_TOTAL_BYTES)
     return [_result(value) for value in values]

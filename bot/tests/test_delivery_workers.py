@@ -41,7 +41,7 @@ def test_real_pot_provider_accepts_configured_url():
             from yt_dlp.extractor.youtube import YoutubeIE
             from yt_dlp_plugins.extractor.getpot_bgutil_http import BgUtilHTTPPTP
             provider = BgUtilHTTPPTP(YoutubeIE(ydl), mock.Mock(),
-                                    ydl.params['extractor_args']['youtubepot-bgutilhttp'])
+                                     ydl.params['extractor_args']['youtubepot-bgutilhttp'])
             assert provider._base_url == 'http://bgutil-pot:4416'
             assert 'getpot_bgutil_baseurl' not in ydl.params['extractor_args'].get('youtube', {})
 
@@ -122,6 +122,7 @@ def test_cancel_removes_queued_download_without_a_slot():
     async def run():
         flag = [False]
         sem = asyncio.Semaphore(0)
+
         async def queued():
             async with bot._download_slot(sem, flag):
                 assert flag[0]
@@ -156,13 +157,16 @@ def test_unknown_length_download_cannot_exceed_file_budget(tmp_path):
     if landlock.abi_version() < 3:
         pytest.skip('Host kernel does not provide Landlock ABI 3')
     requested = threading.Event()
+
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
             pass
+
         def do_HEAD(self):
             self.send_response(200)
             self.send_header('Content-Type', 'video/mp4')
             self.end_headers()
+
         def do_GET(self):
             requested.set()
             self.do_HEAD()
