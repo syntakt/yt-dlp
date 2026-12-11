@@ -3,12 +3,12 @@
 # выпадает из списка по умолчанию, часть форматов пропадает, а сам режим «без
 # рантайма» объявлен deprecated. Берём готовый статический бинарник deno —
 # единственный рантайм, включённый в yt-dlp по умолчанию (npm не нужен).
-FROM denoland/deno:bin-2.9.6 AS deno
+FROM denoland/deno:bin-2.9.9 AS deno
 
-FROM python:3.12.14-slim
+FROM python:3.12.16-slim
 
 # Устанавливаем системные зависимости + gosu для безопасного снижения привилегий
-RUN apt-get update && apt-get install -y --no-install-recommends \
+RUN apt-get update && apt-get -y upgrade && apt-get install -y --no-install-recommends \
         ffmpeg \
         ca-certificates \
         aria2 \
@@ -25,7 +25,7 @@ COPY --from=deno /deno /usr/local/bin/deno
 WORKDIR /app
 
 # Keep the installer used for local source, wheels and plugins patched.
-RUN pip install --no-cache-dir --upgrade "pip>=26.2"
+RUN pip install --no-cache-dir --upgrade "pip>=26.3.1"
 
 # ── Устанавливаем yt-dlp из локального исходного кода ──────────────────────
 # При синхронизации master с upstream yt-dlp, сборка получит актуальную версию.

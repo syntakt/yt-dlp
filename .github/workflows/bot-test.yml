@@ -17,6 +17,11 @@ on:
       - '.dockerignore'
       - '.github/workflows/bot-test.yml'
   workflow_dispatch:
+    inputs:
+      check_cloudflared:
+        description: Build and check the optional Cloudflare Tunnel image
+        type: boolean
+        default: false
 
 permissions: {}
 
@@ -31,11 +36,11 @@ jobs:
       contents: read
     runs-on: ubuntu-latest
     steps:
-    - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       with:
         persist-credentials: false
     - name: Set up Python 3.12
-      uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1  # v6.3.0
+      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
       with:
         python-version: '3.12'
     - name: Install requirements
@@ -64,8 +69,14 @@ jobs:
       timeout-minutes: 20
       run: |
         docker build --pull -f bot/Dockerfile -t ytdlp-bot:test .
-        docker build --pull -f bot/Dockerfile.cloudflared -t ytdlp-cloudflared:test .
         docker build --pull -f bot/Dockerfile.nginx -t ytdlp-nginx:test .
+        docker build --pull -f bot/Dockerfile.telegram-api -t yt-dlp-telegram-api .
+        docker run --rm --network none --entrypoint telegram-bot-api yt-dlp-telegram-api --version
+    - name: Check optional cloudflared image
+      if: inputs.check_cloudflared
+      run: |
+        docker build --pull -f bot/Dockerfile.cloudflared -t ytdlp-cloudflared:test .
+        docker run --rm --network none ytdlp-cloudflared:test
     - name: Validate real media tools under isolation
       run: |
         docker run --rm --network none --user 1000:1000 --read-only \
@@ -75,3 +86,14 @@ jobs:
     - name: Validate Nginx template
       run: |
         bash bot/tests/nginx-container-check.sh
+    - name: Check PO token provider health
+      working-directory: bot
+      env:
+        BOT_TOKEN: test
+        ADMIN_IDS: '1'
+        TELEGRAM_API_ID: '1'
+        TELEGRAM_API_HASH: test
+        COMPOSE_PROFILES: pot
+      run: |
+        trap 'docker compose --env-file /dev/null down' EXIT
+        docker compose --env-file /dev/null up --build --no-deps --wait --wait-timeout 300 bgutil-pot

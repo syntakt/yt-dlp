@@ -137,10 +137,10 @@ All settings are in `.env` (see `.env.example`):
 | `ALLOW_CLIPS` / `MAX_CLIP_SECONDS` | `true` / `7200` | «✂️ Отрывок» button: download a time range |
 | `ALLOW_SPLIT_CHAPTERS` | `false` | «🔖 По главам» button: split video into per-chapter files |
 | `FS_RATE_LIMIT` | `30` | File-server requests per client IP per minute |
-| `FS_TRUSTED_PROXY_CIDRS` | `10.10.2.4/32,10.10.2.5/32,127.0.0.1/32,::1/128` | Proxies whose client-IP headers are trusted. Adding relay IPs here does **not** help: nginx-ssl is the bot's peer and it overwrites `X-Real-IP` with the relay address, so a whole relay shares one bucket. Use nginx's `realip` module on nginx-ssl, or raise `FS_RATE_LIMIT` |
+| `FS_TRUSTED_PROXY_CIDRS` | `10.10.2.5/32,127.0.0.1/32,::1/128` | Nginx and loopback by default. Enabling the tunnel adds `10.10.2.4/32` for `CF-Connecting-IP`. An explicit empty value disables trust. Nginx uses its peer address for `X-Real-IP`, so clients behind one relay share its limit unless nginx realip is configured |
 | `PROXY_URL` | — | HTTP/SOCKS5 proxy URL |
 | `COOKIES_FILE` | — | Path to Netscape cookies file |
-| `ENABLE_CLOUDFLARED` | `false` | Start Cloudflare Tunnel container via `deploy.sh`; keep `false` to skip cloudflared entirely |
+| `ENABLE_CLOUDFLARED` | `false` | Load the optional Cloudflare Tunnel service in `deploy.sh` |
 | `ENABLE_CLOUDFLARE_QUICK_TUNNEL` | `false` | Allow temporary Cloudflare Quick Tunnel when no tunnel token is set |
 | `PUBLIC_BASE_URL` | — | Cloudflare/public file-server URL |
 | `DIRECT_BASE_URL` | — | Direct HTTPS URL, usually served by manually configured nginx |
@@ -234,8 +234,8 @@ POT_PROVIDER_URL=http://bgutil-pot:4416
 The container is not published to the host and is reachable only inside `botnet`.
 The bot whitelists exactly this hostname in its SSRF guard (private addresses stay
 blocked for everything else). Give `10.10.2.6` outbound access in nftables, and keep
-the provider image and the `bgutil-ytdlp-pot-provider` plugin in `bot/Dockerfile` on the
-same version.
+the release in `bot/Dockerfile.bgutil` and the `bgutil-ytdlp-pot-provider` plugin in
+`bot/telegram_bot/requirements.txt` on the same version.
 
 ---
 
@@ -428,21 +428,38 @@ bot/                          — all bot infrastructure (separate from yt-dlp c
 │   ├── nginx.conf.template   — SSL reverse proxy config
 │   └── entrypoint.sh         — Certificate management
 ├── Dockerfile                — Python 3.12 + ffmpeg + yt-dlp from source
+├── Dockerfile.bgutil         — PO provider with updated runtime dependencies
+├── Dockerfile.telegram-api   — Local Telegram API on Alpine 3.25
 ├── Dockerfile.cloudflared    — Cloudflare Tunnel container
 ├── Dockerfile.nginx          — Nginx SSL container
-├── docker-compose.yml        — Service orchestration
+├── docker-compose.yml        — Core services and optional SSL/PO provider profiles
+├── docker-compose.cloudflare.yml — Optional Cloudflare Tunnel service and volume
 ├── deploy.sh                 — Build & deploy script
-├── entrypoint.sh             — Quick Tunnel URL injection
+├── entrypoint.sh             — Bot container entrypoint
 ├── cf-entrypoint.sh          — Cloudflared entrypoint
 └── .env.example              — Configuration template
 ```
 
-`cloudflared` is optional and disabled by default. Set
-`ENABLE_CLOUDFLARED=true` only when you need Cloudflare Tunnel. Quick Tunnel is
-a separate opt-in: set `ENABLE_CLOUDFLARE_QUICK_TUNNEL=true` and leave
-`CLOUDFLARE_TUNNEL_TOKEN` empty. If you serve files through manually configured
-nginx/direct HTTPS, keep both flags `false` and use `DIRECT_BASE_URL` or
-`RELAY_BASE_URLS`.
+### Cloudflare Tunnel
+
+По умолчанию базовый Compose запускает бота и Telegram Bot API. Контейнер и том
+cloudflared отсутствуют даже с `--profile '*'`. Для обычного HTTPS можно задать
+`DIRECT_BASE_URL` или `RELAY_BASE_URLS`.
+
+Для именованного туннеля задайте `ENABLE_CLOUDFLARED=true`,
+`CLOUDFLARE_TUNNEL_TOKEN` и постоянный `PUBLIC_BASE_URL`. Для временного туннеля
+включите оба флага `ENABLE_CLOUDFLARED=true` и `ENABLE_CLOUDFLARE_QUICK_TUNNEL=true`,
+оставив токен и `PUBLIC_BASE_URL` пустыми. Бот использует временный адрес только
+пока cloudflared подтверждает готовность соединения.
+
+Примените настройки командой `./deploy.sh up` из каталога `bot`. При выключении
+`ENABLE_CLOUDFLARED` она также останавливает и удаляет прежний контейнер туннеля
+этого проекта. Если постоянный `PUBLIC_BASE_URL` вёл только через этот туннель,
+очистите его, чтобы бот перестал выдавать ссылки на этот домен. Для ручного запуска после установки флагов используйте
+`docker compose -f docker-compose.yml -f docker-compose.cloudflare.yml --profile cloudflare up -d`.
+При запуске через `deploy.sh` Docker восстанавливает включённый туннель и после
+перезагрузки хоста. При ручном запуске политика по умолчанию — `on-failure`.
+Журнал включённого туннеля доступен по команде `./deploy.sh logs tunnel`.
 
 ### Настройки, поиск и очередь
 

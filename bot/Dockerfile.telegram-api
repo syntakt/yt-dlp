@@ -1,0 +1,14 @@
+FROM aiogram/telegram-bot-api:10.5 AS upstream
+
+# Keep the upstream executable, entrypoint and volume ownership on supported Alpine.
+FROM alpine:3.25.0
+ENV TELEGRAM_WORK_DIR=/var/lib/telegram-bot-api TELEGRAM_TEMP_DIR=/tmp/telegram-bot-api
+RUN apk --no-cache upgrade && apk add --no-cache openssl libstdc++ zlib \
+    && addgroup -g 101 -S telegram-bot-api \
+    && adduser -S -D -H -u 101 -h "$TELEGRAM_WORK_DIR" -s /sbin/nologin -G telegram-bot-api telegram-bot-api \
+    && mkdir -p "$TELEGRAM_WORK_DIR" "$TELEGRAM_TEMP_DIR" \
+    && chown telegram-bot-api:telegram-bot-api "$TELEGRAM_WORK_DIR" "$TELEGRAM_TEMP_DIR"
+COPY --from=upstream /usr/local/bin/telegram-bot-api /usr/local/bin/telegram-bot-api
+COPY --from=upstream /docker-entrypoint.sh /docker-entrypoint.sh
+EXPOSE 8081 8082
+ENTRYPOINT ["/docker-entrypoint.sh"]

@@ -134,6 +134,9 @@ INFO_TIMEOUT = _parse_int("INFO_TIMEOUT", 120, minimum=15, maximum=900)
 #   Пример: https://myserver.com  или  http://1.2.3.4:8080
 #   Если пусто — только Telegram (старое поведение), кнопка «Ссылка» не появляется
 PUBLIC_BASE_URL = os.environ.get("PUBLIC_BASE_URL", "").rstrip("/")
+# A Quick Tunnel hostname belongs to a single live tunnel. Discover it from its lease.
+if re.match(r"(?i)^https?://[a-z0-9-]+\.trycloudflare\.com\.?(?:[/:?#]|$)", PUBLIC_BASE_URL):
+    PUBLIC_BASE_URL = ""
 # Прямая ссылка на сервер (без Cloudflare Tunnel), через nginx-ssl.
 # ТОЛЬКО https:// — ссылка несёт bearer-токен скачивания, validate_config()
 # отклоняет http:// для всего, кроме loopback. Пример: https://1-2-3-4.sslip.io:1443

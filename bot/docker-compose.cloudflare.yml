@@ -1,0 +1,88 @@
+services:
+  ytdlp-bot:
+    environment:
+      ENABLE_CLOUDFLARED: ${ENABLE_CLOUDFLARED:-false}
+      ENABLE_CLOUDFLARE_QUICK_TUNNEL: ${ENABLE_CLOUDFLARE_QUICK_TUNNEL:-false}
+    volumes:
+      # Shared с cloudflared: runtime.py отслеживает готовность тоннеля отсюда
+      # (только в quick tunnel режиме; в named tunnel PUBLIC_BASE_URL берётся из .env)
+      - cf-url:/cf-url:ro
+
+  # ── Cloudflare Tunnel ────────────────────────────────────────────────────────
+  # Даёт публичный HTTPS-URL для файлового сервера без открытия портов на хосте.
+  # Cloudflared устанавливает ИСХОДЯЩЕЕ соединение к Cloudflare (443/7844) —
+  # дополнительных правил DNAT в nftables НЕ требуется.
+  #
+  # ВАЖНО — nftables: убедитесь, что MASQUERADE/SNAT покрывает весь subnet,
+  # а не только .2 и .3. Пример минимального правила (замените eth0 на ваш iface):
+  #   ip saddr 10.10.2.0/24 oifname "eth0" masquerade
+  # Если у вас правила на конкретные IP — добавьте 10.10.2.4:
+  #   ip saddr { 10.10.2.2, 10.10.2.3, 10.10.2.4 } oifname "eth0" masquerade
+  #
+  # ── Режимы (задаётся через .env) ───────────────────────────────────────────
+  # Режим A — NAMED TUNNEL (рекомендуется, постоянный URL):
+  #   Установите ENABLE_CLOUDFLARED=true.
+  #   1. Cloudflare Dashboard → Zero Trust → Networks → Tunnels → Create
+  #   2. Скопируйте токен → .env: CLOUDFLARE_TUNNEL_TOKEN=eyJ...
+  #   3. В настройках тоннеля: Public Hostname → Service http://ytdlp-bot:8080
+  #   4. .env: PUBLIC_BASE_URL=https://ваш-поддомен.domain.com
+  #
+  # Режим B — QUICK TUNNEL (тест, URL меняется при каждом рестарте):
+  #   ENABLE_CLOUDFLARED=true и ENABLE_CLOUDFLARE_QUICK_TUNNEL=true.
+  #   Оставьте CLOUDFLARE_TUNNEL_TOKEN= пустым в .env.
+  #   URL появится в логах: ./deploy.sh logs tunnel
+  #   Бот получает адрес автоматически после готовности туннеля.
+  cloudflared:
+    # Профиль включается deploy.sh только при ENABLE_CLOUDFLARED=true.
+    # Для ручного запуска подключите этот файл и профиль cloudflare.
+    profiles: ["cloudflare"]
+    # Собираем исходный релиз исправленным Go и запускаем его в Alpine.
+    build:
+      context: ..
+      dockerfile: bot/Dockerfile.cloudflared
+      tags: [yt-dlp-cloudflared]
+    container_name: cloudflared
+    init: true
+    pids_limit: 128
+    mem_limit: 256m
+    cpus: 0.5
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+    # deploy.sh сохраняет автозапуск явно включённого туннеля после перезагрузки.
+    restart: ${CLOUDFLARED_RESTART_POLICY:-on-failure}
+    volumes:
+      - cf-url:/cf-url   # shared с ytdlp-bot: сюда пишется URL тоннеля
+    environment:
+      ENABLE_CLOUDFLARED: ${ENABLE_CLOUDFLARED:-false}
+      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:-}
+      HTTP_PORT: ${HTTP_PORT:-8080}
+      ENABLE_CLOUDFLARE_QUICK_TUNNEL: ${ENABLE_CLOUDFLARE_QUICK_TUNNEL:-false}
+    # Запускаем параллельно с ytdlp-bot (оба ждут telegram-bot-api).
+    # Убрано depends_on ytdlp-bot — иначе deadlock в quick tunnel режиме
+    # (ytdlp-bot ждёт URL от cloudflared, cloudflared ждёт health ytdlp-bot).
+    depends_on:
+      telegram-bot-api:
+        condition: service_healthy
+    networks:
+      botnet:
+        ipv4_address: 10.10.2.4   # добавьте в nftables MASQUERADE если нужно (см. выше)
+    healthcheck:
+      # /ready returns HTTP 200 only when a tunnel connection is ready.
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:2000/ready >/dev/null 2>&1"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "5m"
+        max-file: "2"
+
+volumes:
+  # Канал передачи URL тоннеля от cloudflared к ytdlp-bot.
+  # Quick tunnel: cf-entrypoint.sh публикует ready_url → runtime.py отслеживает изменения.
+  # Named tunnel: том примонтирован, но не используется (PUBLIC_BASE_URL из .env).
+  cf-url:
+    name: ytdlp-cf-url

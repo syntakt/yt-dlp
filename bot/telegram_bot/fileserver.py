@@ -28,7 +28,7 @@ import os
 import re
 import time
 import uuid
-from collections import defaultdict
+from collections import OrderedDict
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
@@ -36,6 +36,7 @@ from urllib.parse import quote as _urlquote
 
 from aiohttp import web
 
+from config import _is_true
 from config import FS_RATE_LIMIT as _RATE_LIMIT
 from config import SERVER_SECRET as _SERVER_SECRET_STR
 
@@ -52,8 +53,15 @@ _HEX32_RE = re.compile(r"[0-9a-f]{32}")
 _HEX48_RE = re.compile(r"[0-9a-f]{48}")
 
 
+_CLOUDFLARED_IP = ipaddress.ip_address("10.10.2.4")
+_CLOUDFLARED_ENABLED = _is_true("ENABLE_CLOUDFLARED")
+
+
 def _parse_trusted_proxy_cidrs() -> list[ipaddress._BaseNetwork]:
-    raw = os.environ.get("FS_TRUSTED_PROXY_CIDRS", "10.10.2.4/32,10.10.2.5/32,127.0.0.1/32,::1/128")
+    default = "10.10.2.5/32,127.0.0.1/32,::1/128"
+    if _CLOUDFLARED_ENABLED:
+        default += f",{_CLOUDFLARED_IP}/32"
+    raw = os.environ.get("FS_TRUSTED_PROXY_CIDRS", default)
     networks: list[ipaddress._BaseNetwork] = []
     for item in raw.split(","):
         item = item.strip()
@@ -87,8 +95,8 @@ class FileEntry:
 # uuid_key (32 hex) → FileEntry
 _registry: dict[str, FileEntry] = {}
 
-# IP → список unix-timestamps запросов за последнюю минуту
-_rate_counters: dict[str, list[float]] = defaultdict(list)
+# IP → монотонные отметки времени запросов за последнюю минуту
+_rate_counters: OrderedDict[str, list[float]] = OrderedDict()
 
 
 # ── Токены ───────────────────────────────────────────────────────────────────────
@@ -357,25 +365,18 @@ _MAX_RATE_KEYS = 10_000  # Лимит уникальных IP в словаре 
 
 def _check_rate_limit(ip: str) -> bool:
     """True если IP ещё не исчерпал лимит запросов."""
-    now = time.time()
-    # Защита от переполнения. НЕ используем clear(): полный сброс позволял бы
-    # атакующему обнулять лимиты, заполняя словарь фиктивными IP.
-    if len(_rate_counters) > _MAX_RATE_KEYS:
-        cutoff = now - 60
-        for k in list(_rate_counters.keys()):
-            fresh = [h for h in _rate_counters[k] if h > cutoff]
-            if fresh:
-                _rate_counters[k] = fresh
-            else:
-                del _rate_counters[k]
-        # Всё ещё переполнен (распределённая атака) — вытесняем старейшие ключи
-        while len(_rate_counters) > _MAX_RATE_KEYS:
-            _rate_counters.pop(next(iter(_rate_counters)), None)
-    hits = _rate_counters[ip]
-    _rate_counters[ip] = [h for h in hits if now - h < 60]
-    if len(_rate_counters[ip]) >= _RATE_LIMIT:
+    now = time.monotonic()
+    hits = _rate_counters.pop(ip, None)
+    if hits is None:
+        if len(_rate_counters) >= _MAX_RATE_KEYS:
+            _rate_counters.popitem(last=False)
+        hits = []
+    else:
+        hits = [t for t in hits if now - t < 60]
+    _rate_counters[ip] = hits
+    if len(hits) >= _RATE_LIMIT:
         return False
-    _rate_counters[ip].append(now)
+    hits.append(now)
     return True
 
 
@@ -388,27 +389,19 @@ def _client_ip(request: web.Request) -> str:
         return remote
 
     if any(remote_ip in network for network in _TRUSTED_PROXY_CIDRS):
-        # Порядок важен: CF-Connecting-IP выставляет Cloudflare на edge —
-        # клиент его подделать не может. X-Real-IP через Cloudflare Tunnel
-        # проходит от клиента НАСКВОЗЬ (cloudflared не вырезает), поэтому
-        # проверяем его вторым; nginx затирает CF-Connecting-IP и выставляет
-        # X-Real-IP=$remote_addr сам (см. nginx.conf.template).
-        forwarded = (
-            request.headers.get("CF-Connecting-IP")
-            or request.headers.get("X-Real-IP")
-        )
-        if not forwarded:
-            # Последний элемент XFF дописан ближайшим доверенным прокси;
-            # первый элемент контролируется клиентом (спуф rate-limit ключа).
-            forwarded = (request.headers.get("X-Forwarded-For") or "").rsplit(",", 1)[-1].strip()
+        if remote_ip == _CLOUDFLARED_IP:
+            # Older installations may still list this peer in their explicit CIDRs.
+            forwarded = request.headers.get("CF-Connecting-IP") if _CLOUDFLARED_ENABLED else None
+        else:
+            forwarded = request.headers.get("X-Real-IP") or (
+                request.headers.get("X-Forwarded-For") or "").rsplit(",", 1)[-1].strip()
         if forwarded:
             try:
-                ipaddress.ip_address(forwarded)
-                return forwarded
+                return str(ipaddress.ip_address(forwarded))
             except ValueError:
-                logger.warning("Ignoring invalid forwarded client IP: %s", forwarded)
+                pass
 
-    return remote
+    return str(remote_ip)
 
 
 def _sanitize_header_value(name: str) -> str:
@@ -671,7 +664,7 @@ async def _cleanup_loop() -> None:
             _remove(key, "TTL истёк (cleanup)")
 
         # Чистим rate-counters от старых записей
-        cutoff = now - 60
+        cutoff = time.monotonic() - 60
         for ip in list(_rate_counters.keys()):
             _rate_counters[ip] = [h for h in _rate_counters[ip] if h > cutoff]
             if not _rate_counters[ip]:
@@ -799,7 +792,15 @@ async def start(host: str = "0.0.0.0", port: int = 8080) -> web.AppRunner:
     # Восстанавливаем файлы, зарегистрированные до рестарта бота
     _restore_registry()
 
-    app = web.Application()
+    @web.middleware
+    async def reject_body(request, handler):
+        if request.body_exists or "Content-Encoding" in request.headers:
+            response = web.Response(status=400, headers=_SEC_HEADERS)
+            response.force_close()
+            return response
+        return await handler(request)
+
+    app = web.Application(middlewares=[reject_body])
     transfer_slots = asyncio.Semaphore(32)
 
     async def limited_download(request):
@@ -819,7 +820,7 @@ async def start(host: str = "0.0.0.0", port: int = 8080) -> web.AppRunner:
     app.router.add_get("/dl/{token}", limited_download, allow_head=False)
     app.router.add_get("/health", _handle_health)
 
-    _runner = web.AppRunner(app, access_log=None)
+    _runner = web.AppRunner(app, access_log=None, auto_decompress=False)
     await _runner.setup()
     site = web.TCPSite(_runner, host, port)
     await site.start()

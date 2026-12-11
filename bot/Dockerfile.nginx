@@ -1,6 +1,16 @@
-FROM nginx:1.30.4-alpine
+FROM nginx:1.30.9-alpine
 
-RUN apk add --no-cache certbot openssl
+# Keep the ACME client current independently of Alpine's community release cycle.
+RUN apk --no-cache upgrade \
+    && apk add --no-cache openssl python3 libffi libgcc \
+    && set -- py3-pip \
+    && case "$(apk --print-arch)" in x86_64|aarch64) ;; *) set -- "$@" cargo build-base python3-dev openssl-dev libffi-dev pkgconf ;; esac \
+    && apk add --no-cache --virtual .certbot-install "$@" \
+    && python3 -m venv --without-pip /opt/certbot \
+    && python3 -m pip --python /opt/certbot install --no-cache-dir "certbot==5.11.0" "cryptography>=50.0.0" \
+    && python3 -m pip --python /opt/certbot check \
+    && apk del .certbot-install
+ENV PATH="/opt/certbot/bin:$PATH"
 
 COPY bot/nginx/nginx.conf.template /etc/nginx/templates/nginx.conf.template
 COPY bot/nginx/entrypoint.sh /entrypoint.sh

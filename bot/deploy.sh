@@ -67,7 +67,7 @@ read_env_value() {
 
 is_true() {
     case "${1:-}" in
-        1|true|TRUE|yes|YES|on|ON) return 0 ;;
+        1|[Tt][Rr][Uu][Ee]|[Yy][Ee][Ss]|[Oo][Nn]) return 0 ;;
         *) return 1 ;;
     esac
 }
@@ -111,6 +111,32 @@ fi
 export COMPOSE_PROFILES ENABLE_CLOUDFLARED ENABLE_CLOUDFLARE_QUICK_TUNNEL ENABLE_POT_PROVIDER
 
 COMPOSE=(docker compose)
+CLOUDFLARE_COMPOSE=(docker compose -f docker-compose.yml -f docker-compose.cloudflare.yml --profile cloudflare)
+if is_true "$ENABLE_CLOUDFLARED"; then
+    export CLOUDFLARED_RESTART_POLICY=unless-stopped
+    COMPOSE=("${CLOUDFLARE_COMPOSE[@]}")
+else
+    case "${1:-all}" in
+        all|up|restart|down)
+            # An inactive profile leaves a previously started tunnel running.
+            previous=$("${CLOUDFLARE_COMPOSE[@]}" ps --all --quiet cloudflared)
+            if [ -n "$previous" ]; then
+                "${CLOUDFLARE_COMPOSE[@]}" rm --stop --force cloudflared
+                # restart keeps old mounts and environment. Apply the opt-out to a running bot.
+                if [ "${1:-}" = restart ]; then
+                    running_bot=$("${COMPOSE[@]}" ps --quiet ytdlp-bot)
+                    if [ -n "$running_bot" ]; then
+                        "${COMPOSE[@]}" up -d --no-deps ytdlp-bot
+                    fi
+                fi
+            fi
+            ;;
+    esac
+    if [ "${2:-}" = cloudflared ] && { [ "${1:-}" = build ] || [ "${1:-}" = restart ]; }; then
+        echo "cloudflared отключён"
+        exit 0
+    fi
+fi
 
 case "${1:-all}" in
     build)

@@ -4,7 +4,9 @@ services:
   # Снимает лимит 50 МБ на файлы — позволяет отправлять до 2 ГБ.
   # Требует: TELEGRAM_API_ID и TELEGRAM_API_HASH из https://my.telegram.org
   telegram-bot-api:
-    image: aiogram/telegram-bot-api:10.1
+    build:
+      context: ..
+      dockerfile: bot/Dockerfile.telegram-api
     container_name: telegram-bot-api
     init: true
     pids_limit: 256
@@ -93,7 +95,7 @@ services:
       SERVER_SECRET: ${SERVER_SECRET:-}
       FS_RATE_LIMIT: ${FS_RATE_LIMIT:-30}
       USER_ACTIONS_PER_MINUTE: ${USER_ACTIONS_PER_MINUTE:-20}
-      FS_TRUSTED_PROXY_CIDRS: ${FS_TRUSTED_PROXY_CIDRS:-10.10.2.4/32,10.10.2.5/32,127.0.0.1/32,::1/128}
+      FS_TRUSTED_PROXY_CIDRS:
       ALLOW_PLAYLISTS: ${ALLOW_PLAYLISTS:-true}
       ALLOW_AUDIO: ${ALLOW_AUDIO:-true}
       ALLOW_SUBTITLES: ${ALLOW_SUBTITLES:-true}
@@ -148,8 +150,6 @@ services:
       WEBHOOK_PORT: ${WEBHOOK_PORT:-8443}
       WEBHOOK_SECRET_TOKEN: ${WEBHOOK_SECRET_TOKEN:-}
       DISK_ALERT_THRESHOLD: ${DISK_ALERT_THRESHOLD:-80}
-      ENABLE_CLOUDFLARED: ${ENABLE_CLOUDFLARED:-false}
-      ENABLE_CLOUDFLARE_QUICK_TUNNEL: ${ENABLE_CLOUDFLARE_QUICK_TUNNEL:-false}
       PYTHONDONTWRITEBYTECODE: "1"
       XDG_CACHE_HOME: /data/cache
 
@@ -161,9 +161,6 @@ services:
       - ./data/db:/data
       # Опционально: куки для контента 18+
       # - ./cookies.txt:/cookies.txt:ro
-      # Shared с cloudflared: runtime.py отслеживает готовность тоннеля отсюда
-      # (только в quick tunnel режиме; в named tunnel PUBLIC_BASE_URL берётся из .env)
-      - cf-url:/cf-url:ro
       # RO-доступ к данным локального Bot API сервера — нужен ТОЛЬКО для чтения
       # загруженных пользователем .torrent-файлов (magnet работает и без этого).
       # local_mode=True отдаёт боту абсолютный путь файла на ФС API-сервера;
@@ -230,77 +227,6 @@ services:
       retries: 3
       start_period: 15s
 
-  # ── Cloudflare Tunnel ────────────────────────────────────────────────────────
-  # Даёт публичный HTTPS-URL для файлового сервера без открытия портов на хосте.
-  # Cloudflared устанавливает ИСХОДЯЩЕЕ соединение к Cloudflare (443/7844) —
-  # дополнительных правил DNAT в nftables НЕ требуется.
-  #
-  # ВАЖНО — nftables: убедитесь, что MASQUERADE/SNAT покрывает весь subnet,
-  # а не только .2 и .3. Пример минимального правила (замените eth0 на ваш iface):
-  #   ip saddr 10.10.2.0/24 oifname "eth0" masquerade
-  # Если у вас правила на конкретные IP — добавьте 10.10.2.4:
-  #   ip saddr { 10.10.2.2, 10.10.2.3, 10.10.2.4 } oifname "eth0" masquerade
-  #
-  # ── Режимы (задаётся через .env) ───────────────────────────────────────────
-  # Режим A — NAMED TUNNEL (рекомендуется, постоянный URL):
-  #   1. Cloudflare Dashboard → Zero Trust → Networks → Tunnels → Create
-  #   2. Скопируйте токен → .env: CLOUDFLARE_TUNNEL_TOKEN=eyJ...
-  #   3. В настройках тоннеля: Public Hostname → Service http://ytdlp-bot:8080
-  #   4. .env: PUBLIC_BASE_URL=https://ваш-поддомен.domain.com
-  #
-  # Режим B — QUICK TUNNEL (тест, URL меняется при каждом рестарте):
-  #   ENABLE_CLOUDFLARED=true и ENABLE_CLOUDFLARE_QUICK_TUNNEL=true.
-  #   Оставьте CLOUDFLARE_TUNNEL_TOKEN= пустым в .env.
-  #   URL появится в логах: docker compose logs -f cloudflared | grep trycloudflare
-  #   Затем: PUBLIC_BASE_URL=https://<random>.trycloudflare.com + restart ytdlp-bot
-  cloudflared:
-    # Профиль включается deploy.sh только при ENABLE_CLOUDFLARED=true.
-    # Если запускаете docker compose вручную, добавьте cloudflare в COMPOSE_PROFILES.
-    profiles: ["cloudflare"]
-    # cloudflare/cloudflared — scratch-образ, нет /bin/sh.
-    # Собираем свой: берём бинарник из scratch-образа, кладём в alpine + наш скрипт.
-    # Dockerfile.cloudflared использует multi-stage build.
-    build:
-      context: ..
-      dockerfile: bot/Dockerfile.cloudflared
-    image: yt-dlp-cloudflared   # кэшируем под именем, чтобы не пересобирать каждый раз
-    container_name: cloudflared
-    init: true
-    pids_limit: 128
-    mem_limit: 256m
-    cpus: 0.5
-    security_opt:
-      - no-new-privileges:true
-    cap_drop: [ALL]
-    restart: unless-stopped
-    volumes:
-      - cf-url:/cf-url   # shared с ytdlp-bot: сюда пишется URL тоннеля
-    environment:
-      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:-}
-      HTTP_PORT: ${HTTP_PORT:-8080}
-      ENABLE_CLOUDFLARE_QUICK_TUNNEL: ${ENABLE_CLOUDFLARE_QUICK_TUNNEL:-false}
-    # Запускаем параллельно с ytdlp-bot (оба ждут telegram-bot-api).
-    # Убрано depends_on ytdlp-bot — иначе deadlock в quick tunnel режиме
-    # (ytdlp-bot ждёт URL от cloudflared, cloudflared ждёт health ytdlp-bot).
-    depends_on:
-      telegram-bot-api:
-        condition: service_healthy
-    networks:
-      botnet:
-        ipv4_address: 10.10.2.4   # добавьте в nftables MASQUERADE если нужно (см. выше)
-    healthcheck:
-      # /ready returns HTTP 200 only when a tunnel connection is ready.
-      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:2000/ready >/dev/null 2>&1"]
-      interval: 30s
-      timeout: 5s
-      retries: 5
-      start_period: 30s
-    logging:
-      driver: "json-file"
-      options:
-        max-size: "5m"
-        max-file: "2"
-
   # ── PO Token provider (профиль "pot", по умолчанию выключен) ─────────────────
   # Лечит «Sign in to confirm you're not a bot» на серверных IP: YouTube требует
   # Proof-of-Origin токен, а сгенерировать его yt-dlp сам не умеет — нужен
@@ -315,10 +241,12 @@ services:
   #     (10.10.2.6 в MASQUERADE, как и остальные адреса подсети).
   #
   # ⚠ Версия образа обязана совпадать с версией плагина bgutil-ytdlp-pot-provider
-  #   в bot/Dockerfile — иначе провайдер отклоняет запросы.
+  #   в bot/telegram_bot/requirements.txt — иначе провайдер отклоняет запросы.
   bgutil-pot:
     profiles: ["pot"]
-    image: brainicism/bgutil-ytdlp-pot-provider:1.3.2-deno
+    build:
+      context: ..
+      dockerfile: bot/Dockerfile.bgutil
     container_name: bgutil-pot
     pids_limit: 128
     mem_limit: 1g
@@ -332,11 +260,19 @@ services:
       botnet:
         ipv4_address: 10.10.2.6
     healthcheck:
-      test: ["CMD-SHELL", "wget -qO- http://localhost:4416/ping >/dev/null 2>&1 || exit 1"]
+      # Используем bash из образа, чтобы проверка не запускала вторую копию Deno.
+      test:
+        - CMD
+        - /bin/bash
+        - -ec
+        - |
+          exec 3<>/dev/tcp/127.0.0.1/4416
+          printf 'GET /ping HTTP/1.0\r\nHost: localhost\r\n\r\n' >&3
+          head -n 1 <&3 | grep -Eq '^HTTP/1\.[01] 200[[:space:]]'
       interval: 30s
-      timeout: 5s
+      timeout: 10s
       retries: 5
-      start_period: 20s
+      start_period: 2m
     logging:
       driver: "json-file"
       options:
@@ -387,7 +323,7 @@ services:
     build:
       context: ..
       dockerfile: bot/Dockerfile.nginx
-    image: yt-dlp-nginx-ssl
+      tags: [yt-dlp-nginx-ssl]
     container_name: nginx-ssl
     pids_limit: 128
     mem_limit: 512m
@@ -440,11 +376,6 @@ networks:
         - subnet: 10.10.2.0/24
 
 volumes:
-  # Канал передачи URL тоннеля от cloudflared к ytdlp-bot.
-  # Quick tunnel: cf-entrypoint.sh публикует ready_url → runtime.py отслеживает изменения.
-  # Named tunnel: том примонтирован, но не используется (PUBLIC_BASE_URL из .env).
-  cf-url:
-    name: ytdlp-cf-url
   # nginx-ssl: TLS-сертификаты и Let's Encrypt данные
   nginx-ssl-certs:
     name: ytdlp-nginx-ssl-certs

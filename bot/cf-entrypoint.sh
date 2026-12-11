@@ -6,17 +6,22 @@
 
 set -e
 
+case "${ENABLE_CLOUDFLARED:-false}" in
+    1|[Tt][Rr][Uu][Ee]|[Yy][Ee][Ss]|[Oo][Nn]) ;;
+    *) echo "[cloudflared] Туннель отключён"; exit 0 ;;
+esac
+
 CF_URL_FILE="/cf-url/public_url"
 CF_LOG="/cf-url/cf.pipe"
 
 # ── Named Tunnel (CLOUDFLARE_TUNNEL_TOKEN задан) ──────────────────────────────
-if [ -n "$TUNNEL_TOKEN" ]; then
+if [ -n "${TUNNEL_TOKEN:-}" ]; then
     echo "[cloudflared] Named tunnel mode"
-    exec cloudflared tunnel --no-autoupdate --metrics 127.0.0.1:2000 --edge-ip-version 4 run --token "$TUNNEL_TOKEN"
+    exec cloudflared tunnel --no-autoupdate --metrics 127.0.0.1:2000 --edge-ip-version 4 run
 fi
 
 case "${ENABLE_CLOUDFLARE_QUICK_TUNNEL:-false}" in
-    1|true|TRUE|yes|YES|on|ON) ;;
+    1|[Tt][Rr][Uu][Ee]|[Yy][Ee][Ss]|[Oo][Nn]) ;;
     *)
         echo "[cloudflared] Quick Tunnel отключён: задайте CLOUDFLARE_TUNNEL_TOKEN или ENABLE_CLOUDFLARE_QUICK_TUNNEL=true"
         exit 1
@@ -59,37 +64,11 @@ CF_PID=$!
 TAIL_PID=$!
 trap 'rm -f /cf-url/ready_url; kill "$CF_PID" "$TAIL_PID" 2>/dev/null || true; exit 0' TERM INT
 
-# Ищем URL в логах (cloudflared печатает его в первые ~15 сек)
-FOUND=0
-for _ in $(seq 1 90); do
-    URL=$(grep -oE '^https://[a-zA-Z0-9-]+\.trycloudflare\.com$' "$CF_URL_FILE" 2>/dev/null || true)
-    if [ -n "$URL" ]; then
-        # Атомарная запись: write→rename, чтобы бот не прочитал частично записанный файл
-        echo "$URL" > "${CF_URL_FILE}.tmp"
-        mv -f "${CF_URL_FILE}.tmp" "$CF_URL_FILE"
-        sync 2>/dev/null || true
-        echo ""
-        echo "╔══════════════════════════════════════════════════════════╗"
-        echo "║  Cloudflare Quick Tunnel URL:                            ║"
-        echo "║  $URL"
-        echo "║                                                          ║"
-        echo "║  Бот получит этот URL автоматически.                     ║"
-        echo "║  URL изменится при следующем перезапуске cloudflared.    ║"
-        echo "╚══════════════════════════════════════════════════════════╝"
-        echo ""
-        FOUND=1
-        break
-    fi
-    sleep 2
-done
-
-if [ "$FOUND" -eq 0 ]; then
-    echo "[cloudflared] WARNING: URL тоннеля не найден в логах за 3 минуты"
-fi
-
-# Publish readiness only while this generation is connected; mtime is a lease.
+# Публикуем только текущий URL живого соединения. Адрес может появиться
+# после восстановления сети или измениться, пока процесс продолжает работать.
 while kill -0 "$CF_PID" 2>/dev/null; do
-    if [ "$FOUND" -eq 1 ] && wget -qO- http://127.0.0.1:2000/ready >/dev/null 2>&1; then
+    URL=$(grep -E '^https://[a-zA-Z0-9-]+\.trycloudflare\.com$' "$CF_URL_FILE" 2>/dev/null || true)
+    if [ -n "$URL" ] && wget -qO- http://127.0.0.1:2000/ready >/dev/null 2>&1; then
         echo "$URL" > /cf-url/ready_url.tmp
         mv -f /cf-url/ready_url.tmp /cf-url/ready_url
     else

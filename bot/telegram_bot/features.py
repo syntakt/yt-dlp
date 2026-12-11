@@ -42,7 +42,7 @@ class Features:
     def install(self, app):
         app.bot_data['_features'] = self
         for name in ('settings', 'search', 'queue', 'retry', 'subscribe', 'subscriptions'):
-            app.add_handler(CommandHandler(name, self.core.require_auth(getattr(self, name))))
+            app.add_handler(CommandHandler(name, self.core.require_auth(getattr(self, name)), block=name != 'search'))
         app.add_handler(CallbackQueryHandler(self.core.require_auth(self.callback), pattern=r'^fx:'))
 
     async def settings(self, update, ctx):
@@ -277,18 +277,23 @@ class Features:
         if not text or len(text) > 200:
             await update.message.reply_text('Использование: /search название видео (до 200 символов).')
             return
-        msg = await update.message.reply_text('🔎 Ищу на YouTube…')
-        try:
-            async with ctx.bot_data['_metadata_sem']:
+        slots = ctx.bot_data['_metadata_sem']
+        if slots.locked():
+            await update.message.reply_text('Поиск занят. Попробуйте позднее.')
+            return
+        async with slots:
+            msg = await update.message.reply_text('🔎 Ищу на YouTube…')
+            try:
                 results = await worker_rpc.search_videos(text)
-            rows = [[Button(item['title'][:70], callback_data=f'fx:result:{i}')] for i, item in enumerate(results)]
-            await msg.edit_text('Выберите видео:' if rows else 'Ничего не найдено.', reply_markup=Markup(rows) if rows else None)
-            cache = ctx.user_data.setdefault('_search_results', {})
-            cache[(msg.chat_id, msg.message_id)] = (time.monotonic(), results)
-            while len(cache) > 5:
-                cache.pop(next(iter(cache)))
-        except (RuntimeError, TimeoutError, ValueError):
-            await msg.edit_text('Поиск временно недоступен. Попробуйте позднее.')
+            except (RuntimeError, TimeoutError, ValueError):
+                await msg.edit_text('Поиск временно недоступен. Попробуйте позднее.')
+                return
+        rows = [[Button(item['title'][:70], callback_data=f'fx:result:{i}')] for i, item in enumerate(results)]
+        await msg.edit_text('Выберите видео:' if rows else 'Ничего не найдено.', reply_markup=Markup(rows) if rows else None)
+        cache = ctx.user_data.setdefault('_search_results', {})
+        cache[(msg.chat_id, msg.message_id)] = (time.monotonic(), results)
+        while len(cache) > 5:
+            cache.pop(next(iter(cache)))
 
     async def queue(self, update, ctx):
         rows = store.queue(update.effective_user.id)

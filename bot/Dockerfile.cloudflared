@@ -1,13 +1,25 @@
-FROM cloudflare/cloudflared:2026.8.3 AS cloudflared-src
+FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine3.25 AS build
+ARG TARGETOS
+ARG TARGETARCH
+ARG TARGETVARIANT
+WORKDIR /src
+# The official 2026.12.0 binary predates the Go and x/net security updates.
+ADD --checksum=sha256:9fc06845ea8ca992ecdfb08874253a38020bb978693b4446822f8f004d19547f https://codeload.github.com/cloudflare/cloudflared/tar.gz/refs/tags/2026.12.0 /tmp/cloudflared.tar.gz
+RUN --mount=type=cache,target=/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build \
+    tar -xzf /tmp/cloudflared.tar.gz --strip-components=1 -C /src \
+    && GOTOOLCHAIN=local go get golang.org/x/net@v0.65.0 \
+    && build_time=$(date -u -r RELEASE_NOTES "+%Y-%m-%d-%H:%M UTC") \
+    && CGO_ENABLED=0 GOTOOLCHAIN=local GOOS="$TARGETOS" GOARCH="$TARGETARCH" GOARM="${TARGETVARIANT#v}" \
+       go build -mod=readonly -trimpath -ldflags="-s -w -X main.Version=2026.12.0 -X 'main.BuildTime=$build_time' -X github.com/cloudflare/cloudflared/metrics.Runtime=virtual" \
+       -o /out/cloudflared ./cmd/cloudflared
 
-# cloudflare/cloudflared — scratch-образ без shell.
-# Берём только бинарник cloudflared и запускаем его в alpine (есть /bin/sh, grep, seq...).
-FROM alpine:3.23.5
+FROM alpine:3.25.0
 
 # ca-certificates нужны cloudflared для TLS-соединения с Cloudflare
-RUN apk add --no-cache ca-certificates
+RUN apk --no-cache upgrade && apk add --no-cache ca-certificates
 
-COPY --from=cloudflared-src /usr/local/bin/cloudflared /usr/local/bin/cloudflared
+COPY --from=build /out/cloudflared /usr/local/bin/cloudflared
 COPY bot/cf-entrypoint.sh /cf-entrypoint.sh
 RUN chmod +x /cf-entrypoint.sh
 

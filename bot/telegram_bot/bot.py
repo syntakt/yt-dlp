@@ -709,7 +709,7 @@ async def _build_status_text(user_id: int, verbose: bool = True) -> str:
         text += f"• TTL ссылок: {config.ttl_label()}\n"
         _channels = []
         if config.PUBLIC_BASE_URL:
-            _channels.append("CF")
+            _channels.append("публичная ссылка")
         if config.DIRECT_BASE_URL:
             _channels.append("Direct")
         if config.RELAY_BASE_URLS:
@@ -2700,7 +2700,7 @@ def _build_delivery_buttons(dl_id: int, file_size: int = 0) -> list[list[InlineK
         )])
     if config.PUBLIC_BASE_URL:
         buttons.append([InlineKeyboardButton(
-            f"🔗 Ссылка через Cloudflare ({ttl})",
+            f"🔗 Публичная ссылка ({ttl})",
             callback_data=f"deliver:{dl_id}:link",
         )])
     if config.DIRECT_BASE_URL:
@@ -3350,7 +3350,7 @@ async def _notify_link_expiry(bot: Bot, chat_id: int, title: str, info_url: str,
 
 
 async def _handle_deliver_callback(query, ctx, data: str):
-    """Обрабатывает выбор способа доставки файла: Telegram, ссылка Cloudflare, прямая с сервера или relay."""
+    """Обрабатывает выбор способа доставки файла: Telegram, публичная ссылка, прямая с сервера или relay."""
     # callback_data format: "deliver:<dl_id>:<action>"
     parts = data.split(":", 2)
     if len(parts) < 3:
@@ -3448,7 +3448,7 @@ async def _handle_deliver_callback(query, ctx, data: str):
             "сервер" if action == "direct" else
             f"relay {relay_index + 1}" if relay_index is not None and len(config.RELAY_BASE_URLS) > 1 else
             "relay" if relay_index is not None else
-            "Cloudflare"
+            "публичный адрес"
         )
 
         link_text = (
@@ -4177,7 +4177,7 @@ async def _post_init(application) -> None:
         await fileserver.start(port=config.HTTP_PORT)
         urls = []
         if config.PUBLIC_BASE_URL:
-            urls.append(f"туннель: {config.PUBLIC_BASE_URL}")
+            urls.append(f"публичный адрес: {config.PUBLIC_BASE_URL}")
         if config.DIRECT_BASE_URL:
             urls.append(f"прямой IP: {config.DIRECT_BASE_URL}")
         for relay_idx, relay_url in enumerate(config.RELAY_BASE_URLS, 1):

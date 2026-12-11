@@ -420,7 +420,7 @@ def test_deploy_uses_compose_dotenv_interpolation_and_duplicate_keys(tmp_path):
     if not standalone and not docker:
         pytest.skip('Docker Compose is not installed')
     root = Path(__file__).resolve().parents[1]
-    for name in ('deploy.sh', 'docker-compose.yml'):
+    for name in ('deploy.sh', 'docker-compose.yml', 'docker-compose.cloudflare.yml'):
         shutil.copyfile(root / name, tmp_path / name)
     (tmp_path / '.env').write_text('BASE_MODE=true\nENABLE_CLOUDFLARED=false\n'
                                  'ENABLE_CLOUDFLARED="${BASE_MODE}" # last assignment wins\n'
@@ -433,7 +433,8 @@ def test_deploy_uses_compose_dotenv_interpolation_and_duplicate_keys(tmp_path):
     wrapper.write_text(f'#!{sys.executable}\nimport os,sys,subprocess\n'
                        'if sys.argv[1:4] == ["compose", "config", "--environment"]:\n'
                        f'    sys.exit(subprocess.call({real!r} + sys.argv[2:]))\n'
-                       'assert sys.argv[1:] == ["compose", "up", "-d"]\n'
+                       'assert sys.argv[1:] == ["compose", "-f", "docker-compose.yml", "-f", '
+                       '"docker-compose.cloudflare.yml", "--profile", "cloudflare", "up", "-d"]\n'
                        'print("selected=" + os.environ["COMPOSE_PROFILES"])\n')
     wrapper.chmod(0o755)
     result = subprocess.run(['bash', str(tmp_path / 'deploy.sh'), 'up'], text=True, capture_output=True,
