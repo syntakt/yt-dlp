@@ -221,7 +221,7 @@ services:
 
     # ── Healthcheck ──────────────────────────────────────────────────────────
     healthcheck:
-      test: ["CMD", "python", "/app/healthcheck.py"]
+      test: ["CMD", "gosu", "botuser", "python", "/app/healthcheck.py"]
       interval: 60s
       timeout: 10s
       retries: 3

@@ -94,7 +94,7 @@ jobs:
     - name: Validate Nginx template
       run: |
         bash bot/tests/nginx-container-check.sh
-    - name: Check PO token provider health
+    - name: Check bot and PO token provider health
       working-directory: bot
       env:
         BOT_TOKEN: test
@@ -104,4 +104,20 @@ jobs:
         COMPOSE_PROFILES: pot
       run: |
         trap 'docker compose --env-file /dev/null down' EXIT
+        docker compose --env-file /dev/null -f docker-compose.yml -f - up --no-deps --no-build --wait --wait-timeout 45 ytdlp-bot <<'YAML'
+        services:
+          ytdlp-bot:
+            image: ytdlp-bot:test
+            command:
+              - python
+              - -c
+              - |
+                import asyncio
+                from types import SimpleNamespace
+                from unittest.mock import AsyncMock
+                from runtime import monitor
+                asyncio.run(monitor(SimpleNamespace(bot_data={}, bot=AsyncMock()), fileserver_enabled=False))
+            healthcheck:
+              interval: 1s
+        YAML
         docker compose --env-file /dev/null up --build --no-deps --wait --wait-timeout 300 bgutil-pot
